@@ -93,7 +93,7 @@ describe('the project form', () => {
     expect(validateProject(bad, NOW, LA)).toEqual({
       title: 'Give the project a title.',
       due: 'That deadline has already passed.',
-      rows: { x: { title: 'Give it a title.', estimate: 'Use a length like 45m or 1h 30m.' } },
+      rows: { x: { title: 'Give it a title.', estimate: 'Pick a length longer than 0 min.' } },
     })
     expect(validateProject({ ...filled(), subtasks: [] }, NOW, LA).list).toBe('Add at least one subtask.')
     expect(validateProject({ ...filled(), dueDate: '2026-11-13' }, NOW, LA, true).due).toBeUndefined()

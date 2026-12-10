@@ -129,8 +129,7 @@ describe('the rule dialog', () => {
 
   it('checks each kind with the dialog messages', () => {
     const daily = { ...emptyRuleForm(), kind: 'daily_limit' as const }
-    expect(validateRule({ ...daily, limit: 'soon' }).limit).toBe('Use a length like 2h or 1h 30m.')
-    expect(validateRule({ ...daily, limit: '0m' }).limit).toBe('Use a length longer than 0m.')
+    expect(validateRule({ ...daily, limit: '' }).limit).toBe('Pick a length longer than 0 min.')
     expect(validateRule({ ...daily, limit: '25h' }).limit).toBe('A day only has 24h.')
     expect(validateRule({ ...daily, limit: '2h', limitDays: [] })).toEqual({ limitDays: 'Pick at least one day.' })
     expect(validateRule({ ...daily, limit: '2h' })).toEqual({}) // no targets needed

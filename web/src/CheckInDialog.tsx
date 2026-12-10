@@ -20,6 +20,7 @@ import {
 } from './checkIn'
 import type { CatchUpDraft } from './draft'
 import { FieldError } from './fields'
+import { DurationPicker } from './TimePicker'
 import { whenLine } from './itemDetails'
 import { formFrom, missHint, type DayContext, type ItemRequest } from './itemForm'
 import { NewItemDialog } from './NewItemDialog'
@@ -216,15 +217,14 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, dr
                 <label htmlFor="check-in-done" className="field-label">
                   How much did you get done?
                 </label>
-                <input
+                <DurationPicker
                   id="check-in-done"
-                  className={errors.done ? 'text-input invalid' : 'text-input'}
-                  aria-invalid={errors.done ? true : undefined}
-                  aria-describedby={errors.done ? 'done-error' : undefined}
-                  placeholder="30m"
+                  invalid={errors.done !== undefined}
+                  describedBy={errors.done ? 'done-error' : undefined}
+                  step={slotMin}
+                  maxHours={24}
                   value={form.done}
-                  onChange={(e) => update({ done: e.target.value })}
-                  autoComplete="off"
+                  onChange={(done) => update({ done })}
                 />
                 <FieldError field="done" message={errors.done} />
               </div>

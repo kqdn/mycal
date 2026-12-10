@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { addProject, deleteProject, updateProject, WeekError, type ProjectOut, type Week } from './api'
 import { FieldError } from './fields'
+import { ClockPicker, DurationPicker } from './TimePicker'
+import { FALLBACK_STEP_MIN } from './timeParts'
 import {
   emptyProjectForm,
   emptyRow,
@@ -18,6 +20,7 @@ import { today, type DateString } from './time'
 interface Props {
   week: DateString // the week to return, where the new plan shows
   timezone: string
+  slotMin: number | null // the planner's slot size, the estimate pickers' minutes step; null before the week loads
   editing?: ProjectOut // set to edit or delete this project
   draft?: ProjectForm // the form as it was when its save came back as a new plan (Back to edit)
   onClose: () => void
@@ -28,7 +31,7 @@ interface Props {
 const CANT_REACH = "Can't reach the planner. Is uv run mycal-api running?"
 
 /** The New project and Edit project dialog (web/DESIGN.md, "Projects"). Mounted while open. */
-export function ProjectDialog({ week, timezone, editing, draft, onClose, onSaved }: Props) {
+export function ProjectDialog({ week, timezone, slotMin, editing, draft, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -167,12 +170,12 @@ export function ProjectDialog({ week, timezone, editing, draft, onClose, onSaved
                   value={form.dueDate}
                   onChange={(e) => update({ dueDate: e.target.value })}
                 />
-                <input
-                  type="time"
-                  aria-label="Due time"
-                  className={shown.due ? 'time-input invalid' : 'time-input'}
+                <ClockPicker
+                  label="Due time"
+                  invalid={shown.due !== undefined}
+                  step={slotMin ?? FALLBACK_STEP_MIN}
                   value={form.dueTime}
-                  onChange={(e) => update({ dueTime: e.target.value })}
+                  onChange={(dueTime) => update({ dueTime })}
                 />
               </div>
               <FieldError field="due" message={shown.due} />
@@ -199,14 +202,12 @@ export function ProjectDialog({ week, timezone, editing, draft, onClose, onSaved
                           onChange={(e) => updateRow(row.key, { title: e.target.value })}
                           autoComplete="off"
                         />
-                        <input
-                          className={problem.estimate ? 'text-input estimate-input invalid' : 'text-input estimate-input'}
-                          aria-label={`${name} estimate`}
-                          aria-invalid={problem.estimate ? true : undefined}
-                          placeholder="2h"
+                        <DurationPicker
+                          label={`${name} estimate`}
+                          invalid={problem.estimate !== undefined}
+                          step={slotMin ?? FALLBACK_STEP_MIN}
                           value={row.estimate}
-                          onChange={(e) => updateRow(row.key, { estimate: e.target.value })}
-                          autoComplete="off"
+                          onChange={(estimate) => updateRow(row.key, { estimate })}
                         />
                         <div className="subtask-buttons">
                           <button

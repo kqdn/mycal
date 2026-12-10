@@ -140,7 +140,7 @@ Flexibility comes before Estimate, unlike the prototype. Choosing "Exact time" h
    - **Outside your work hours:** when any part of a Time range on a day, Any of these days or Every one of these days range falls outside the work frames on the days it applies to, a 12px `--text-muted` line "Outside your work hours" shows under the start/end pair. It is informational only and never blocks Add, since a range overrides the work frames.
    - **Weekday picker:** seven segmented buttons (Mon to Sun) with a 6px gap, sharing one row. Each is 44px tall, 13px / 600. At least one day is required.
    - **Optional fields:** labels inside a panel use the normal label style (13px / 600), and optional ones end with "(optional)" in `--text-muted` 400, as in "Only between (optional)".
-   - **Dates and times:** use native `<input type="date">` and `<input type="time">`, styled like the text inputs. No date library.
+   - **Dates and times:** dates use native `<input type="date">`, styled like the text inputs; times use the clock picker (see Time pickers). No date library.
    - **Summary line:** every panel ends with one line saying what the solver will get, in 12px `--text-muted`. It updates as you type. This comes straight from the prototype. Examples:
      - "The solver sees: Mon, Wed, Fri this week (Nov 16 to 22), 4:00 to 9:00pm". An "Any of these days" item belongs to the week being viewed, so its summary always names that week. (`add-item-preview.png` predates this and shows the line without the week.)
      - "The solver sees: 30m on each of Wed, Thu, Fri this week (Nov 16 to 22), 6:00 to 8:00pm". An "Every one of these days" item lists only the picked days that still have room for a whole session (picked days that have passed, and today if too little of it is left, drop out). It leaves out the length until Each day is valid, and says nothing when no picked day is left.
@@ -148,10 +148,10 @@ Flexibility comes before Estimate, unlike the prototype. Choosing "Exact time" h
      - "Thu, Nov 19, 11:00pm to 1:00am (ends the next day)"
 
 3. **Estimate and Longest session:** two inputs side by side with a 12px gap. Both are hidden when Exact time is selected, since the start and end set the length, and when Every one of these days is selected, which uses Each day instead.
-   - **Estimate** (required): a text input with the placeholder "1h 30m". It accepts "45m", "2h", "1h 30m", or a plain number of minutes.
-   - **Longest session** (optional): the same format, with the placeholder "No limit". Under the pair, a 12px `--text-muted` hint: "Longer work is split into sessions up to this length."
+   - **Estimate** (required): a length picker (see Time pickers), from 0 h 0 min.
+   - **Longest session** (optional): a length picker too; 0 h 0 min is no limit. Under the pair, a 12px `--text-muted` hint: "Longer work is split into sessions up to this length. 0 h 0 min is no limit." On a phone the two stack, one per row.
 
-   - **Each day** (Every one of these days only, required): in place of the pair, one text input in the same format, with the placeholder "30m". Under it, a 12px `--text-muted` hint: "One session this long on every day you picked that hasn't passed."
+   - **Each day** (Every one of these days only, required): in place of the pair, one length picker, up to 24 h. Under it, a 12px `--text-muted` hint: "One session this long on every day you picked that hasn't passed."
 
    - **Planned as:** when a length is off the slot grid, a 12px `--text-muted` line under its field gives the length the planner uses, such as "Planned as 30m". Estimate and Each day round up, and Longest session rounds down, never below one slot. The summary line uses the planned length too. It's informational only and never blocks Add.
 
@@ -176,7 +176,7 @@ Flexibility comes before Estimate, unlike the prototype. Choosing "Exact time" h
 
 - **Add button:** enabled except while saving. Pressing it with errors sends nothing: every error shows at its field, and the first one in the form scrolls into view and gets focus. While saving, it reads "Adding..." and the whole form is disabled. Saving re-plans the weeks the item touches. That usually takes a second or two, and can take longer on busy weeks, up to the planner's work limit.
 - **Field errors:** shown under the field in 12px `--attention-strong`, with the field's border in `--attention-strong`, never only in the banner. The field is marked invalid and points at its message, for screen readers. Messages say how to fix the problem:
-  - "Use a length like 45m or 1h 30m."
+  - "Pick a length longer than 0 min." (Estimate or Each day left at 0 h 0 min)
   - "Pick at least one day."
   - "That deadline has already passed."
   - "None of these days has room left this week." (Every one of these days, under the weekday picker)
@@ -235,7 +235,7 @@ The popover is where an item's details and actions live. Milestone 3 has one act
 
 ### Editing (Milestone 4)
 
-- **Opening:** Edit closes the popover and opens the Add item dialog in edit mode, filled in with the item as stored. Lengths show as typed, so a 20m estimate shows "20m" with "Planned as 30m" under it. If the item is already gone (a 404), the popover closes and the week reloads, as for a delete.
+- **Opening:** Edit closes the popover and opens the Add item dialog in edit mode, filled in with the item as stored. Lengths show as stored, so a 20m estimate saved before the pickers shows "20 min" (kept as an extra choice) with "Planned as 30m" under it. If the item is already gone (a 404), the popover closes and the week reloads, as for a delete.
 - **Header:** "Edit item", and the primary button reads "Save" ("Saving..." while saving). Everything else matches adding: the same fields, errors at their field, and server errors in the banner (titled "Couldn't save it").
 - **Imported items:** an item from a week file shows a 12px `--text-muted` line at the top of the body: "From 2026-11-16.toml. Importing that file again with --replace undoes this edit."
 - **Past items:** a title or length can always be changed. When the item is (its day, times, days or deadline) only has to lie ahead if it changes, so a past item doesn't show "already passed" errors until its time is changed.
@@ -259,7 +259,7 @@ When a checkable session ends, the page asks how it went. Push notifications wai
 - **Dialog:** a native `<dialog>` like the Add item dialog (same box, header and body), titled "Check in", or "Change answer" for a block already answered. The primary button reads "Save" ("Saving..."). In the body, in order:
   1. The session: its title (15px / 600) and "Tue, Nov 17, 9:00 to 10:00am · 1h" (12px `--text-muted`).
   2. **Did you do it?** ("Did you go?" for a fixed event) A segmented choice: "Yes", "Partly", "No". Nothing is picked at first, except the earlier answer when changing one. The picked answer's line goes under it (12px `--text-muted`): "Marks it done.", "Log how much you got done. The rest counts as missed.", "Marks it missed."
-  3. **How much did you get done?** (Partly only): a length input like Estimate, placeholder "30m". It must be shorter than the session.
+  3. **How much did you get done?** (Partly only): a length picker like Estimate, up to 24 h. It must be longer than 0 min and shorter than the session.
   4. **The time you missed** (No), or **The rest** (Partly): a segmented choice of "Reschedule", "Catch up", "Skip" (no Reschedule for a fixed block), starting on the earlier answer's choice when changing one, else on the item's If missed choice, or on nothing for Ask me. The line under it says what the choice does, as in the Add item dialog, until the tile below can show it.
   5. **The tile:** once the answer and choice are complete, the server works out what they would do (nothing is saved) and a tile shows it: full width, 12px 14px padding, an 8px gap, a 1px dashed `--text-muted` border, radius `--radius-input`, `--bg` fill. A 12px / 600 `--text-muted` label, the title (16px / 600), then 13px rows with a 64px `--text-muted` key:
      - Catch up: "Creates a catch-up item", its title, **Estimate** "1h 15m (1h missed × 1.25 for a recording)" (with ", rounded up to 15m" when it was), **Due** "Before Wed, Nov 25, 7:30pm (next session)" (or "Project 3 is due", "a week from now"), **Placed in** "Your usual work frames". The tile is a button, with "Edit" in `--accent` at the right of the label: it opens the New item dialog over this one, titled "Catch-up item", filled in from the tile, without Repeats, and its primary button reads "Save and plan" ("Saving..."). That saves the answer and the changed item together. Its Cancel goes back to the check-in with nothing saved.
@@ -267,7 +267,7 @@ When a checkable session ends, the page asks how it went. Push notifications wai
      - Skip: "Skips the missed time", the item's title, and "The 45m is only logged. Nothing is placed again."
      - A refusal from the server shows as a field error under it.
   6. **Footer** (a session not answered yet): "No answer by 10:15pm counts as missed. You can change it later." (12px `--text-muted`, centered), with the day in front when it isn't today.
-- **Errors:** at their field, like the Add item dialog: "Pick Yes, Partly or No.", "Use a length shorter than the session's 1h, like 30m.", "Pick what happens to the time you missed." A refusal from the server (the missed time can't go anywhere) shows in the banner at the top of the body, "Couldn't save it", and the form stays, so another choice can be picked.
+- **Errors:** at their field, like the Add item dialog: "Pick Yes, Partly or No.", "Pick a length longer than 0 min and shorter than the session's 1h.", "Pick what happens to the time you missed." A refusal from the server (the missed time can't go anywhere) shows in the banner at the top of the body, "Couldn't save it", and the form stays, so another choice can be picked.
 - **Fewer sessions:** when the answer would leave an "N times a week" item with fewer sessions, the server asks first. The dialog shows a banner, "Fewer sessions", with the server's sentence ("Workout gets 2 of 3 sessions this week: only Wed and Fri are left.") and "Save anyway to accept it.", and the primary button reads "Save anyway". Changing the answer takes the question away.
 - **Done:** the dialog closes, the grid shows the re-planned week, and the banner drops the session.
 
@@ -447,7 +447,7 @@ Overlapping frames are allowed: their times merge, as they do today. Nothing war
 2. **The kind's fields:**
 
    **Daily limit**
-   - "At most": a text input in the Estimate format ("2h", "1h 30m", "45m"), placeholder "2h", required. The "Planned as" line applies, rounding down.
+   - "At most": a length picker like Estimate, up to 24 h, required. The "Planned as" line applies, rounding down.
    - "On these days": the weekday picker, required.
    - Hint under the picker, 12px `--text-muted`: "Everything on those days counts, fixed events too." A daily limit has no targets, since it counts the whole day.
 
@@ -487,8 +487,7 @@ Shown under their field in 12px `--attention-strong`, with the field's border in
 - No weekday picked: "Pick at least one day."
 - Start equals end: "Start and end can't be the same time."
 - A time missing: "Pick a start and an end time."
-- Daily limit length unreadable: "Use a length like 2h or 1h 30m."
-- Daily limit 0 or less: "Use a length longer than 0m."
+- Daily limit left at 0 h 0 min: "Pick a length longer than 0 min."
 - Daily limit over 24h: "A day only has 24h."
 - Rest days not a whole number from 1 to 6: "Use a whole number of days from 1 to 6."
 - Chosen items with none picked: "Pick at least one item, or choose Every item."
@@ -545,11 +544,11 @@ The prototype's Project screen, adapted to the desktop page. A project is work s
 - **Dialog:** "New project" or "Edit project", built like the Add item dialog. Primary button "Add" or "Save" ("Planning..."). Fields in order:
   1. **Title**, placeholder "Lab report".
   2. **Due**: date and time, as in Add item's "before a deadline". Hint: "Every subtask is planned before this."
-  3. **Subtasks**: one row each, in order: a title input, a 76px estimate input (placeholder "2h"), then three 32px icon buttons: move up, move down, remove. "Add subtask" (secondary, with a plus) adds an empty row. Editing adds the hint "Removing a subtask deletes it. Sessions it already had stay as a record."
+  3. **Subtasks**: one row each, in order: a title input, a 184px length picker for its estimate, then three 32px icon buttons: move up, move down, remove. "Add subtask" (secondary, with a plus) adds an empty row. On a phone the title takes its own line, with the picker and buttons under it. Editing adds the hint "Removing a subtask deletes it. Sessions it already had stay as a record."
   4. **In order** switch: "Each subtask starts after the one above it ends." Off by default.
   5. The total, "6h in all", as the summary line.
   6. Editing: "Delete project" with a confirm step: "Delete Lab report?" / "Its subtasks and their sessions ahead go. Sessions that already happened stay as a record."
-- **Errors:** "Give the project a title.", "Pick a due date and time.", "That deadline has already passed.", "Add at least one subtask.", and under a row, "Give it a title." and "Use a length like 45m or 1h 30m.". A refusal from the server shows in the banner at the top of the body.
+- **Errors:** "Give the project a title.", "Pick a due date and time.", "That deadline has already passed.", "Add at least one subtask.", and under a row, "Give it a title." and "Pick a length longer than 0 min.". A refusal from the server shows in the banner at the top of the body.
 - **Saving:** the whole project goes as one change, so it comes back as one new plan. The page switches to Week, where the compare view shows it to accept or discard. While a new plan waits, New project and Edit project are disabled and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before changing projects."
 - **Elsewhere:** a subtask's details popover adds "Part of Lab report", and its Today row reads "Lab report · 2h". A subtask is changed or deleted alone through its popover like any item.
 
@@ -601,6 +600,16 @@ Draft by Claude, for Kaden to review. Single keys, no combinations to learn. **T
 - **The list:** ? or a 44px "?" button at the right of the top bar (secondary-button look, `--text-muted` text, before New item) opens it. It's a native `popover="auto"`, centered with a `--scrim` backdrop, 400px wide (full width minus 32px on narrow screens), `--surface`, 1px `--border`, radius `--radius-card`, 20px padding. It has the title "Keyboard shortcuts" (15px / 600), one row per shortcut (keys on the left in 112px, the action in 14px with where it works under it in 12px `--text-muted`, a 1px `--divider` between rows), and a closing hint: "Shortcuts don't work while you type in a field or a dialog is open." Escape or a click outside closes it.
 - **Keys:** each key is a `<kbd>` chip: at least 24px wide, 2px 6px padding, 1px `--border`, radius 6px, `--surface-sunken`, 12px / 600. Two keys for one action read "← or K".
 - **Accessibility:** single-key shortcuts can clash with screen readers and voice control (WCAG 2.1.4). This is a one-person app and the keys only act outside text fields, so there is no setting to turn them off for now.
+
+## Time pickers (Dec 10)
+
+Every length and clock time is picked, not typed (`TimePicker.tsx`, helpers in `timeParts.ts`). Native selects, so an iPhone opens each as a scroll wheel and desktop gets a dropdown that also takes the keyboard; no package.
+
+- **Length picker:** two selects side by side with a 6px gap: hours ("0 h" to "99 h", or to "24 h" for Each day, How much did you get done? and a daily limit) and minutes ("0 min" stepping by the slot size: 0, 15, 30, 45 with 15-minute slots). Both start at 0 h 0 min, which means no length: "No limit" for Longest session, and "Pick a length longer than 0 min." where one is required. Each select is 48px tall, 0 10px padding, `--surface`, 1px `--border`, radius `--radius-input`, 16px text (under 16px, iOS zooms in on focus); `--attention-strong` border when invalid.
+- **Clock picker:** three selects: the hour (1 to 12), the minutes ("00", "15", "30", "45" with 15-minute slots) and AM or PM, each with 0 8px padding, otherwise like the length picker. Used for an Exact time or Time range's start and end, Only between, a due time (items and projects), a frame's hours and a time preference's ranges. A time not set yet shows "--" in the hour; an optional one (Only between) keeps "--" there, and picking it clears the time. In a start and end pair, "to" sits between the two pickers; on a phone they stack, start over "to" over end, and a due date stacks over its time.
+- **Step:** the planner's slot size, never a hardcoded 15. Before the week has loaded (a rule or project dialog opened first), the minutes step by 5.
+- **Values off the grid:** a value saved before the pickers, like a 50m estimate or a 9:10 class, shows as an extra choice ("50 min", "10") in its place among the others, so opening and saving never changes it by itself. The default due time, 11:59pm, is one too: its minutes wheel shows 59 as an extra choice. Other new values can only be on the grid.
+- The form keeps the same text as before ("1h 30m" or empty for a length, "14:30" or empty for a time), so parsing, checks and saving are unchanged.
 
 ## Controls
 

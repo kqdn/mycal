@@ -4,7 +4,7 @@
 // this. See web/DESIGN.md, "Frames and rules".
 
 import { clockMinutes, dayRange } from './frameForm'
-import { parseDuration } from './itemForm'
+import { parseDuration, PICK_LENGTH } from './itemForm'
 import { estimateLabel, range12, weekTitle, type DateString } from './time'
 
 export type RuleKind = 'daily_limit' | 'time_preference' | 'rest_between'
@@ -124,16 +124,12 @@ export function ruleFormFrom(rule: RuleOut): RuleForm {
 
 const usesTargets = (kind: RuleKind) => kind !== 'daily_limit'
 
-/** "0", "0m", "0h 0m": a length that reads fine but is zero. */
-const isZero = (text: string) => /^\s*0+\s*(h\s*(0+\s*m)?|m)?\s*$/i.test(text)
-
 /** The dialog's messages, as DESIGN.md words them. Keys follow the order of the fields. */
 export function validateRule(form: RuleForm): RuleErrors {
   const errors: RuleErrors = {}
   if (form.kind === 'daily_limit') {
     const minutes = parseDuration(form.limit)
-    if (isZero(form.limit)) errors.limit = 'Use a length longer than 0m.'
-    else if (minutes === null) errors.limit = 'Use a length like 2h or 1h 30m.'
+    if (minutes === null) errors.limit = PICK_LENGTH
     else if (minutes > 24 * 60) errors.limit = 'A day only has 24h.'
     if (form.limitDays.length === 0) errors.limitDays = 'Pick at least one day.'
   }

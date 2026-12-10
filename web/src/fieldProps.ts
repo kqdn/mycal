@@ -9,3 +9,9 @@ export function fieldProps<F extends string>(field: F, shown: (field: F) => stri
     'aria-describedby': message ? `${field}-error` : undefined,
   }
 }
+
+/** The same for a time picker (TimePicker.tsx), which takes them as plain props. */
+export function pickerProps<F extends string>(field: F, shown: (field: F) => string | undefined) {
+  const message = shown(field)
+  return { field, invalid: message !== undefined, describedBy: message ? `${field}-error` : undefined }
+}

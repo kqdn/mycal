@@ -79,7 +79,7 @@ export function validateCheckIn(form: CheckInForm, target: CheckInTarget): Check
     const done = parseDuration(form.done)
     const length = lengthMin(target)
     if (done === null || done >= length) {
-      errors.done = `Use a length shorter than the session's ${estimateLabel(length)}, like 30m.`
+      errors.done = `Pick a length longer than 0 min and shorter than the session's ${estimateLabel(length)}.`
     }
   }
   if (asksAction(form) && form.action === null) errors.action = 'Pick what happens to the time you missed.'

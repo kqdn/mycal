@@ -202,6 +202,7 @@ export function RulesPage({ week, onBack, onChanged, resume, onResumed }: Props)
         <FrameDialog
           key={frameDialog.editing?.id ?? 'new'}
           week={week}
+          slotMin={slotMin}
           editing={frameDialog.editing}
           draft={frameDialog.draft}
           onClose={() => setFrameDialog(null)}

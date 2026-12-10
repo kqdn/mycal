@@ -3,7 +3,7 @@
 // See web/DESIGN.md, "Projects".
 
 import type { ProjectOut, ProjectRequest, SubtaskOut } from './api'
-import { parseDuration } from './itemForm'
+import { parseDuration, PICK_LENGTH } from './itemForm'
 import { addDays, dayName, estimateLabel, time12, toLocal, weekdayShort, type DateString } from './time'
 
 /** One subtask row in the dialog. `key` tells rows apart, since new ones have no id yet. */
@@ -75,7 +75,7 @@ export function validateProject(form: ProjectForm, now: string, timezone: string
   for (const row of form.subtasks) {
     const problem: { title?: string; estimate?: string } = {}
     if (!row.title.trim()) problem.title = 'Give it a title.'
-    if (parseDuration(row.estimate) === null) problem.estimate = 'Use a length like 45m or 1h 30m.'
+    if (parseDuration(row.estimate) === null) problem.estimate = PICK_LENGTH
     if (problem.title || problem.estimate) rows[row.key] = problem
   }
   if (Object.keys(rows).length > 0) errors.rows = rows

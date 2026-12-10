@@ -83,7 +83,7 @@ describe('the check-in form', () => {
     expect(validateCheckIn({ answer: null, done: '', action: null }, ESSAY)).toHaveProperty('answer')
     expect(validateCheckIn({ answer: 'yes', done: '', action: null }, ESSAY)).toEqual({})
     expect(validateCheckIn({ answer: 'partly', done: '1h', action: 'skip' }, ESSAY).done).toBe(
-      "Use a length shorter than the session's 1h, like 30m.",
+      "Pick a length longer than 0 min and shorter than the session's 1h.",
     )
     expect(validateCheckIn({ answer: 'partly', done: '45m', action: 'skip' }, ESSAY)).toEqual({})
     expect(validateCheckIn({ answer: 'no', done: '', action: null }, ESSAY)).toHaveProperty('action')

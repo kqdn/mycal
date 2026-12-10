@@ -26,6 +26,7 @@ const WAITING = 'Accept or Discard the new plan on the Week page first'
 export function ProjectsPage({
   week,
   timezone,
+  slotMin,
   waiting,
   adding,
   onAdded,
@@ -35,6 +36,7 @@ export function ProjectsPage({
 }: {
   week: DateString // the week a change returns, where its new plan shows
   timezone: string
+  slotMin: number | null // the planner's slot size; null before the week loads
   waiting: boolean // a new plan waits on the Week page
   adding: boolean // the top bar's New project was pressed
   onAdded: () => void // the New project dialog closed
@@ -188,6 +190,7 @@ export function ProjectsPage({
           key={resumed ? 'resumed' : (editing?.id ?? 'new')}
           week={week}
           timezone={timezone}
+          slotMin={slotMin}
           editing={resumed ? resumed.editing : (editing ?? undefined)}
           draft={resumed?.form}
           onClose={() => {

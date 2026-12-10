@@ -1177,6 +1177,31 @@ html:has(.item-dialog[open]) .week-body {
   text-align: center;
 }
 
+/* Time pickers (DESIGN.md, Time pickers): native selects side by side, which an iPhone opens as wheels. */
+.picker {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.picker-select {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-input);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px; /* 16px or more, or iOS zooms in on focus */
+}
+
+.clock-picker .picker-select {
+  padding: 0 8px;
+}
+
+.picker-select.invalid,
 .text-input.invalid,
 .time-input.invalid {
   border-color: var(--attention-strong);
@@ -2208,8 +2233,8 @@ button.project-card:hover {
   flex: 1;
 }
 
-.subtask-inputs .estimate-input {
-  flex: 0 0 76px;
+.subtask-inputs .picker {
+  flex: 0 0 184px;
 }
 
 .subtask-buttons {
@@ -2285,6 +2310,30 @@ button.project-card:hover {
 
   .push-spike {
     margin: calc(24px + env(safe-area-inset-top)) 20px 0;
+  }
+
+  /* Two time pickers side by side don't fit a phone's width ("0 min" gets cut), so they stack. */
+  .field-pair:has(.picker),
+  .time-pair:has(.clock-picker),
+  .time-pair:not(:has(.time-to)):has(.clock-picker) {
+    grid-template-columns: 1fr;
+  }
+
+  .time-pair:has(.clock-picker) .time-to {
+    margin: -2px 0;
+  }
+
+  /* A subtask's title gets its own line; its estimate and buttons go under it. */
+  .subtask-inputs {
+    flex-wrap: wrap;
+  }
+
+  .subtask-inputs .text-input {
+    flex: 1 1 100%;
+  }
+
+  .subtask-inputs .picker {
+    flex: 1 1 0;
   }
 
   /* Week: all 7 days fit the screen, so the hours never scroll out of view. Blocks show only their

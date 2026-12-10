@@ -623,6 +623,7 @@ export default function App() {
         <ProjectsPage
           week={weekStart}
           timezone={state.status === 'ready' ? state.week.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone}
+          slotMin={state.status === 'ready' ? state.week.slot_min : null}
           waiting={waiting}
           adding={addingProject}
           onAdded={() => setAddingProject(false)}
