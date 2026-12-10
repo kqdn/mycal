@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { answerCheckIn, loadWeek, peekWeek, WeekError, type Block, type CheckIn, type Week } from './api'
 import { CheckInBanner } from './CheckInBanner'
 import { CheckInDialog } from './CheckInDialog'
-import { targetFromBlock, type CheckInTarget } from './checkIn'
+import { canCheckIn, targetFromBlock, type CheckInTarget } from './checkIn'
 import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, todayIn, type RowState } from './today'
 import { mondayOf, time12, today, toLocal, type DateString } from './time'
 
@@ -18,11 +18,13 @@ const WAITING = 'Accept or Discard the new plan on the Week page first'
 export function TodayPage({
   checkIns,
   reload,
+  active = true,
   onSaved,
   onShowWeek,
 }: {
   checkIns: CheckIn[]
   reload: number // bumped when the server changed something on its own, so the week loads again
+  active?: boolean // shown (the phone's pager keeps it mounted off screen); coming back loads the week again
   onSaved: () => void // a change was saved: check-ins may have changed
   onShowWeek: () => void
 }) {
@@ -50,7 +52,7 @@ export function TodayPage({
     return () => {
       current = false
     }
-  }, [weekStart, reload])
+  }, [weekStart, reload, active])
 
   const inMemory = peekWeek(weekStart)
   const week = inMemory ?? (loaded?.for === weekStart && loaded.status === 'ready' ? loaded.week : null)
@@ -164,6 +166,7 @@ export function TodayPage({
                       state={rowState(block, now)}
                       busy={marking.has(block.id)}
                       blocked={blocked}
+                      now={now}
                       onDone={() => markDone(block)}
                       onChange={() => setCheckingIn(targetFromBlock(block))}
                     />
@@ -183,6 +186,7 @@ export function TodayPage({
           weekStart={weekStart}
           frames={week.frames}
           slotMin={week.slot_min}
+          backLabel="Today"
           onClose={() => setCheckingIn(null)}
           onSaved={saved}
         />
@@ -197,21 +201,25 @@ function TodayRow({
   state,
   busy,
   blocked,
+  now,
   onDone,
   onChange,
 }: {
   block: Block
   timezone: string
   state: RowState
+  now: string // UTC ISO
   busy: boolean
   blocked: string | null
   onDone: () => void
-  onChange: () => void
+  onChange: () => void // open the check-in for this block (or change its answer)
 }) {
   const start = toLocal(block.start, timezone).minutes
   const end = toLocal(block.end, timezone).minutes
   const finished = state === 'done' || state === 'partial'
   const kind = finished ? 'done' : state === 'missed' ? 'missed' : block.fixed ? 'fixed' : 'placed'
+  // Tapping anywhere on the card opens the check-in (or Change answer): once it has started, as in the Week popover.
+  const opens = state !== 'none' && state !== 'notYet' && canCheckIn(block, now)
   return (
     <li className="today-row">
       <div className="today-time">
@@ -219,6 +227,19 @@ function TodayRow({
         <span className="today-end">{time12(end)}</span>
       </div>
       <div className={`today-block ${kind}`}>
+        {opens && (
+          <button
+            type="button"
+            className="card-hit"
+            // An answered card's circle already says Change answer, so this one stays out of the tab order.
+            aria-label={state === 'open' ? `Check in ${block.title}` : undefined}
+            aria-hidden={state === 'open' ? undefined : true}
+            tabIndex={state === 'open' ? undefined : -1}
+            title={blocked ?? undefined}
+            disabled={blocked !== null}
+            onClick={onChange}
+          />
+        )}
         <div className="row-text">
           <span className="today-title">{block.title}</span>
           <span className="today-sub">{rowSub(block)}</span>

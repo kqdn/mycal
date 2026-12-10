@@ -69,6 +69,20 @@ export function lengthMin(target: Pick<CheckInTarget, 'start' | 'end'>): number 
   return Math.round((Date.parse(target.end) - Date.parse(target.start)) / 60_000)
 }
 
+/**
+ * The form after a change, the one way both layouts (desktop's dialog, the phone's full screen) change it.
+ * Picking another answer keeps what was typed for the others: checkInRequest only sends what the answer uses.
+ */
+export function updateCheckIn(form: CheckInForm, patch: Partial<CheckInForm>): CheckInForm {
+  return { ...form, ...patch }
+}
+
+/** The phone's confirm button: "Save anyway" after a fewer-sessions question, else what it does. */
+export function confirmLabel(form: CheckInForm, question: boolean): string {
+  if (question) return 'Save anyway'
+  return asksAction(form) && form.action === 'catch_up' ? 'Confirm and plan catch-up' : 'Confirm'
+}
+
 /** Whether the form asks what happens to the missed time: for Partly and No. */
 export const asksAction = (form: CheckInForm) => form.answer === 'partly' || form.answer === 'no'
 

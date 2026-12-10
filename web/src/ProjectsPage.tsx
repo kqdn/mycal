@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { listProjects, WeekError, type ProjectOut, type Week } from './api'
 import type { Draft } from './draft'
 import { ProjectDialog } from './ProjectDialog'
@@ -27,6 +27,7 @@ export function ProjectsPage({
   week,
   timezone,
   slotMin,
+  active = true,
   waiting,
   adding,
   onAdded,
@@ -37,6 +38,7 @@ export function ProjectsPage({
   week: DateString // the week a change returns, where its new plan shows
   timezone: string
   slotMin: number | null // the planner's slot size; null before the week loads
+  active?: boolean // shown (the phone's pager keeps it mounted off screen); coming back loads the projects again
   waiting: boolean // a new plan waits on the Week page
   adding: boolean // the top bar's New project was pressed
   onAdded: () => void // the New project dialog closed
@@ -56,7 +58,12 @@ export function ProjectsPage({
     if (resume) onResumed?.()
   }, [resume, onResumed])
 
+  // Loaded on mount, and again each time the page is shown (the phone's pager keeps it mounted), keeping
+  // what's shown until the fresh list comes in.
+  const fetched = useRef(false)
   useEffect(() => {
+    if (!active && fetched.current) return
+    fetched.current = true
     let current = true
     listProjects()
       .then((projects) => current && setLoaded({ status: 'ready', projects }))
@@ -67,7 +74,7 @@ export function ProjectsPage({
     return () => {
       current = false
     }
-  }, [])
+  }, [active])
 
   const projects = loaded.status === 'ready' ? loaded.projects : []
   const open = projects.find((p) => p.id === openId) ?? null

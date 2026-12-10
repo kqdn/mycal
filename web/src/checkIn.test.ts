@@ -9,6 +9,7 @@ import {
   canExtend,
   checkInLine,
   checkInRequest,
+  confirmLabel,
   emptyCheckIn,
   extendLabel,
   graceLine,
@@ -16,6 +17,7 @@ import {
   previewRequest,
   pendingKey,
   targetFromBlock,
+  updateCheckIn,
   validateCheckIn,
   type CheckInTarget,
 } from './checkIn'
@@ -105,6 +107,33 @@ describe('the check-in form', () => {
 
   it('offers no Reschedule for a fixed block', () => {
     expect(targetFromBlock(block({ fixed: true, on_miss: 'catch_up' })).choices).toEqual(['catch_up', 'skip'])
+  })
+})
+
+describe('both check-in layouts', () => {
+  it('send the same request for Partly, whichever order the fields are picked in', () => {
+    const start = emptyCheckIn(ESSAY)
+    // Desktop: the answer, the length, then the choice for the rest.
+    const desktop = [{ answer: 'partly' as const }, { done: '30m' }, { action: 'catch_up' as const }].reduce(updateCheckIn, start)
+    // Phone: the Partly card, its choice for the rest, then the length inside the card.
+    const phone = [{ answer: 'partly' as const }, { action: 'catch_up' as const }, { done: '30m' }].reduce(updateCheckIn, start)
+    expect(validateCheckIn(phone, ESSAY)).toEqual({})
+    expect(checkInRequest(phone)).toEqual(checkInRequest(desktop))
+    expect(checkInRequest(phone)).toEqual({ answer: 'partly', done_min: 30, action: 'catch_up' })
+  })
+
+  it('keep what was picked for another answer but send only what this one uses', () => {
+    const partly = updateCheckIn(updateCheckIn(emptyCheckIn(ESSAY), { answer: 'partly', done: '30m' }), { answer: 'yes' })
+    expect(partly.done).toBe('30m')
+    expect(checkInRequest(partly)).toEqual({ answer: 'yes' })
+  })
+
+  it('name the confirm button for what it does', () => {
+    const form = emptyCheckIn(ESSAY)
+    expect(confirmLabel(form, false)).toBe('Confirm')
+    expect(confirmLabel({ ...form, answer: 'no', action: 'catch_up' }, false)).toBe('Confirm and plan catch-up')
+    expect(confirmLabel({ ...form, answer: 'yes', action: 'catch_up' }, false)).toBe('Confirm') // Yes misses nothing
+    expect(confirmLabel({ ...form, answer: 'no', action: 'catch_up' }, true)).toBe('Save anyway')
   })
 })
 

@@ -178,6 +178,38 @@ a.tab {
   gap: 8px;
 }
 
+/* A card you can tap anywhere (a check-in row, a Today card): a clear button over the whole card, under its
+   own buttons (the circle, Check in), which sit above it. */
+.check-in-row,
+.today-block {
+  position: relative;
+}
+
+.card-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.card-hit:disabled {
+  cursor: default;
+}
+
+.check-in-row > button:not(.card-hit),
+.today-block > button:not(.card-hit) {
+  position: relative;
+  z-index: 2;
+}
+
+:is(.check-in-row, .today-block):has(> .card-hit:not(:disabled):active) {
+  opacity: 0.7;
+}
+
 .check-in-row + .check-in-row {
   border-top: 1px solid var(--attention-ring);
 }
@@ -2321,6 +2353,188 @@ button.project-card:hover {
 
   .time-pair:has(.clock-picker) .time-to {
     margin: -2px 0;
+  }
+
+  /* The pager (Pager.tsx): Today, Week and Projects side by side, one screen each. The strip moves with the
+     finger and slides to the page shown (SLIDE_MS and SLIDE_EASING in swipe.ts); each page scrolls up and
+     down on its own. */
+  .pager {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  .pager-track {
+    display: flex;
+    height: 100%;
+    transition: transform 300ms cubic-bezier(0.22, 0.61, 0.36, 1);
+    will-change: transform;
+  }
+
+  .pager-slot {
+    flex: 0 0 100%;
+    min-width: 0;
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pager-track {
+      transition: none;
+    }
+  }
+
+  /* The notifications spike's banner sits over the pager's top. */
+  .push-spike {
+    position: relative;
+    z-index: 21;
+  }
+
+  /* Sideways moves are the app's to use for swiping (swipe.ts); the browser keeps vertical scrolling and zoom. */
+  .pager-track,
+  .item-dialog.check-in-dialog {
+    touch-action: pan-y pinch-zoom;
+  }
+
+  /* Swiping the check-in screen away shows the page under it as it is, not dimmed. */
+  .item-dialog.check-in-dialog::backdrop {
+    background: transparent;
+  }
+
+  /* Check-in: a full screen with answer cards (after the prototype's phone Check-in screen). */
+  .item-dialog.check-in-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+  }
+
+  .item-dialog .check-in-screen {
+    height: 100%;
+    max-height: none;
+  }
+
+  .check-in-screen .dialog-body {
+    padding: calc(16px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+      calc(24px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+
+  .check-in-screen-head {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .check-in-screen-head .back-link {
+    margin: 0 0 12px -6px;
+    font-size: 15px;
+  }
+
+  .check-in-screen-title {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  .check-in-screen-when {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+
+  .check-in-question {
+    margin: 8px 0 4px;
+    font-family: var(--font-display);
+    font-size: 20px;
+    font-weight: 600;
+  }
+
+  .answer-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .answer-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--surface);
+  }
+
+  .answer-card.selected {
+    border: 2px solid var(--text);
+    margin: -1px; /* the thicker border doesn't shift the card */
+  }
+
+  .answer-card-pick {
+    width: 100%;
+    min-height: var(--tap);
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+    border: none;
+    border-radius: var(--radius-card);
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .answer-radio {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    margin-top: 1px;
+    box-sizing: border-box;
+    border: 2px solid var(--checkbox-border);
+    border-radius: 50%;
+  }
+
+  .answer-card.selected .answer-radio {
+    border: 2px solid var(--text);
+    background: radial-gradient(circle, var(--text) 0 5px, transparent 5.5px);
+  }
+
+  .answer-card-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .answer-card-label {
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .answer-card-hint {
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+
+  .answer-card-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 0 16px 16px;
+  }
+
+  .check-in-confirm {
+    width: 100%;
+    min-height: 56px;
+    margin-top: 8px;
+    font-size: 17px;
+  }
+
+  .check-in-screen .check-in-grace {
+    text-align: center;
   }
 
   /* A subtask's title gets its own line; its estimate and buttons go under it. */
