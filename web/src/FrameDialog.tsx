@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { addFrame, deleteFrame, updateFrame, WeekError } from './api'
+import { addFrame, deleteFrame, updateFrame, WeekError, type Week } from './api'
 import { fieldProps } from './fieldProps'
 import { FieldError, WeekdayPicker } from './fields'
 import {
@@ -18,20 +18,21 @@ import type { DateString } from './time'
 interface Props {
   week: DateString // the week to return after a change (the one last viewed)
   editing?: FrameOut // set to edit or delete this frame
+  draft?: FrameForm // the form as it was when its save came back as a new plan (Back to edit)
   onClose: () => void
-  onSaved: () => void // saved: reload the list
+  onSaved: (form: FrameForm, week: Week) => void // saved: reload the list
   onDeleted: () => void // deleted (or already gone): reload the list
 }
 
 const CANT_REACH = "Can't reach the planner. Is uv run mycal-api running?"
 
 /** The New frame and Edit frame dialog (web/DESIGN.md, "Frames and rules"). Mounted while open. */
-export function FrameDialog({ week, editing, onClose, onSaved, onDeleted }: Props) {
+export function FrameDialog({ week, editing, draft, onClose, onSaved, onDeleted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const cancelDelete = useRef<HTMLButtonElement>(null)
-  const [form, setForm] = useState<FrameForm>(() => (editing ? frameFormFrom(editing) : emptyFrameForm()))
+  const [form, setForm] = useState<FrameForm>(() => draft ?? (editing ? frameFormFrom(editing) : emptyFrameForm()))
   const [touched, setTouched] = useState<Set<FrameField>>(new Set())
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
@@ -86,9 +87,8 @@ export function FrameDialog({ week, editing, onClose, onSaved, onDeleted }: Prop
     setServerError(null)
     try {
       const request = toFrameRequest(form)
-      if (editing) await updateFrame(editing.id, request, week)
-      else await addFrame(request, week)
-      onSaved()
+      const saved = editing ? await updateFrame(editing.id, request, week) : await addFrame(request, week)
+      onSaved(form, saved)
       dialog.current?.close()
     } catch (error) {
       setServerError(error instanceof WeekError ? error.message : CANT_REACH)

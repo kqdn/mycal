@@ -37,7 +37,7 @@ Use Inter for everything and Space Grotesk only for page titles. Load both in `i
 
 ## Page layout
 
-- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Week" and "Frames and rules" (see Frames and rules), with the "New item" primary button on the right on the Week page. Add "Today" and "Projects" when those features are built.
+- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Today", "Week", "Projects" and "Frames and rules" (see Today view, Projects and Frames and rules), with the "New item" primary button on the right on the Week page and "New project" on the Projects page.
 - **Content:** max-width 1280px, centered, 24px top and bottom padding, 32px side padding, 16px gap between sections.
 - **Title row:** the eyebrow and page title stacked on the left (2px gap). On the right, the previous and next week buttons (icon buttons, see Controls) with 4px between them. The two sides are aligned to their bottom edge.
 
@@ -280,7 +280,7 @@ Laid out after prototype v4 (Week and arrangements, compare toggle), with one pr
 
 - **Title row:** the eyebrow reads "Previewing: Add Essay" (the change's summary) on the new plan and "Your current plan" on the current one. On the right, before the week arrows and wrapping under the title on a narrow screen, with 10px gaps:
   - **Plan toggle:** one button, 44px tall, 0 16px padding, radius `--radius-control`, 14px / 600, with a 16px swap icon (two opposite arrows) before its label. The label names the plan on screen: "New plan" in `--accent` with `--accent-contrast` text (filled), or "Current plan" in `--surface` with a 1px `--border` and `--text` (outlined). Its width fits the longer label, so it doesn't jump. A click flips the grid and the Unscheduled list to the other plan; its tooltip and accessible name say what a click does ("Switch to current plan", "Switch to new plan"), and the tooltip adds its shortcut, "(S)". S does the same as a click. It starts on New plan for each new proposal. On screen the proposal is "the new plan": both buttons name a plan.
-  - **Discard** (secondary) and **Accept** (primary). They read "Discarding..." and "Accepting..." while running, and both are disabled then. Accept is disabled while the current plan shows (`--block-done-bg` with `--text-muted`, as in the prototype), so you accept what you're looking at.
+  - **Back to edit** or **Discard** (secondary), and **Accept** (primary). Back to edit shows when a dialog made the new plan (see Back to edit below); otherwise it's Discard. They read "Opening...", "Discarding..." and "Accepting..." while running, and both are disabled then. Accept is disabled while the current plan shows (`--block-done-bg` with `--text-muted`, as in the prototype), so you accept what you're looking at.
 - **Changes card:** above the grid, under the check-ins banner: `--attention-bg`, 1px `--attention-border`, radius 12px, 12px 16px padding, 10px gaps. In order:
   1. "3 changes from your current plan" (14px / 600), or, with no change in the week, "No blocks move in this week" when another week changes and "No blocks move" when none does (the change may only reach the item itself, like a switch), with the hint "Accept still saves the change itself (Change Problem set 9)." Otherwise a 13px hint: "Orange outlines are the new spots in the new plan. Click a change to jump to it and see where it was." or, on the current plan, "Orange outlines are blocks the new plan changes. Click a change to jump to it and see where it goes."
   2. **Change tiles:** one per block that differs, in the order they come in the week, in a grid of tiles at least 220px wide with 8px gaps. Each is a button at least 44px tall, 6px 12px padding, radius `--radius-control`, `--surface`, 1px `--attention-border` (on hover `--attention-bg` with an `--attention-strong` border; 2px `--attention-strong` when selected). At its right, "Show" in 13px / 600 `--accent` (like the catch-up tile's "Edit"), "Showing" while selected, so it reads as a button. On the left, the title (13px / 600) over a 12px `--text-muted` line, "Moves from Mon 5:00pm to 6:00pm" (the day again only when it changes: "Moves from Thu 4:30pm to Fri 4:00pm"), with " · 2h becomes 1h 30m" when the length changes too, "2h becomes 1h 30m", "New · Wed, Nov 18, 2:00 to 4:00pm" or "Off this week · was Thu, Nov 19, 6:00 to 8:00pm" (deleted, or moved to another week). Clicking a tile selects its change and scrolls the grid to its block (centered, up and down, and sideways on a narrow screen), or to its other spot when the shown plan has no block for it; clicking it again lets go. Clicking a changed block in the grid selects it without scrolling, since it is already in view.
@@ -294,6 +294,7 @@ Laid out after prototype v4 (Week and arrangements, compare toggle), with one pr
 - **Not taken from the prototype:** the option stepper ("Option 2 of 4": one proposal at a time), the fixed 8am to 9pm grid (the grid stays 24 hours and scrolls), the lock icon (locked blocks come with Milestone 9), and the shadow ring.
 - **Scroll:** when a proposal comes, the grid scrolls to the earliest block it changes in the week, minus 30 minutes, on any day (not the week's earliest block, which may be unrelated night work). Flipping between the plans keeps the scroll, so the change stays in view in both. Saving or accepting keeps it too; only another week, or a new proposal, scrolls again.
 - **While it waits:** New item, a click on an empty slot, E and Delete, the popover's Edit, Delete item and Check in, and the check-ins banner's Check in buttons are disabled. The popover says "Accept or Discard the proposed change first." The server refuses other changes too.
+- **Back to edit:** when the new plan came from a dialog (New or Edit item, a repeating item, a check-in and its catch-up item, a project, a frame or a rule), the plan is dropped and that dialog reopens as it was when saved, on its own page (Projects, or Frames and rules). Save plans it again; Cancel or Esc in the dialog throws the change away, since the plan is already gone. A new plan from a drag, the popover's Delete, a dialog's Delete button or the Today page, or one still waiting after a page reload (the form is kept only in memory), gets Discard instead.
 - **Accept or Discard:** the card and controls go and the grid shows the plan that was kept, saved or not. If nothing waits any more (a check-in saved on its own meanwhile), the week just reloads.
 - **Dropped:** a check-in left unanswered saves on its own, and that drops the waiting proposal. The next week shows a dismissable banner, "Proposed change dropped", with the server's sentence.
 
@@ -514,19 +515,57 @@ Shown under their field in 12px `--attention-strong`, with the field's border in
 
 Under 600px: the content's side padding drops to 16px, the section header stacks (the add button goes under the description, full width), and dialogs follow the Add item dialog's narrow rules. The weekday picker's buttons shrink to fit (the 44px height stays).
 
+## Today view (Milestone 10)
+
+The prototype's Today screen, adapted from a phone to the desktop page. It shows the day as a list, ticks sessions off, and fills a daily bar.
+
+- **Tab and URL:** "Today", the first tab, at `?view=today`. With no `view` param the page still opens on Week, so old links keep working.
+- **Day:** today in the planner's timezone, from this week's data. The page loads this week itself, so it shows today whichever week the Week page is on. Coming back to Week reloads the viewed week.
+- **Title row:** eyebrow "Today", page title the whole date, "Tuesday, Nov 17". No arrows: it is always today.
+- **Column:** at most 720px wide, left-aligned, with a 16px gap. In order: any banners, the progress card, the check-in banner (as on the Week page), then "Schedule".
+- **Progress card:** `--surface`, 1px `--border`, radius `--radius-card`, 14px 16px padding, a 10px gap. The label (15px / 600) then the progress bar (see Controls). The label is "2 of 5 sessions done", "All 5 sessions done", "Today's session is done", or "Nothing to check off today" (with no bar). It counts today's checkable sessions; partly done ones don't count as done, and sessions without check-ins aren't counted.
+- **Rows:** one per block that starts today, in start order, 8px apart. On the left, a 64px time column: the start (13px / 600) over the end (12px `--text-muted`). On the right, the block: at least 64px tall, radius `--radius-input`, 6px 4px 6px 14px padding, colored like its kind in the grid (Fixed, Placed, Done crossed out, Missed dashed). Its title (15px / 600, one line with an ellipsis) over a 12px line: "Fixed", "1h", "Session 2 of 4 · 1h", "Partly done: 30m of 1h", "Missed", "No answer".
+- **The circle** (see Controls) at the right of a checkable block:
+  - **Not answered:** an empty circle. Clicking it marks the block done, the same as a check-in Yes, and saves right away. A work session can be ticked any time today, even before it starts: it then moves to end at the last slot boundary at or before now, keeping its length, so its planned spot frees up for the rest of the day. A fixed event's circle is disabled (at 45% opacity, tooltip "You can check it off once it starts") until it starts.
+  - **Done or partly done:** the filled check. **Missed or no answer:** a dashed 24px ring. Either opens the check-in dialog to change the answer.
+  - Blocks without check-ins have no circle.
+- **A new plan waiting:** check-ins and circles are disabled, and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before checking things off.", with a "Go to Week" secondary button.
+- **Errors:** a failed tick shows the attention banner "Couldn't mark Essay done" with the server's sentence and a close button.
+- **Empty day:** a card with one row, "Nothing planned today."
+
+## Projects (Milestone 10)
+
+The prototype's Project screen, adapted to the desktop page. A project is work split into subtasks that share one deadline.
+
+- **Tab and URL:** "Projects", third in the bar, at `?view=projects`. "New project" (primary button) sits at the right of the top bar, like New item on the Week page.
+- **List:** at most 720px wide, one card per project, soonest due first, 12px apart. Each card is a button (`--surface`, 1px `--border`, radius `--radius-card`, 14px 16px padding, `--surface-sunken` on hover) that opens the project. It shows the title (15px / 600) with "Due Fri, Nov 20, 5:00pm" under it (12px `--text-muted`), a status pill on the right, then the progress row: "1 of 4 subtasks done" (14px / 600) with "1h of 6h" (12px `--text-muted`) on the right, and the progress bar (see Controls), which fills by minutes done of all the work. An at-risk project adds "Some of its work doesn't fit before it's due." in `--attention-text`.
+- **Status pill** (12px / 600, radius `--radius-pill`, 4px 10px padding): "On track" (`--accent-tint`, `--accent` text), "At risk" when some of its work didn't fit before it's due (`--attention-strong`, white text: it needs you), "Done" when every subtask is (`--accent`, white text).
+- **Empty:** a card with one row, "No projects yet. A project is work split into subtasks that share one deadline."
+- **A project:** the title row has an "All projects" back link (13px / 500 `--text-muted`, with a left chevron) as its eyebrow, the project's title, and an "Edit project" secondary button on the right. Then the same card, not clickable, and "Subtasks" (", in order" when In order is on) over a list card, one 56px row per subtask in order: a done check or an empty circle (as on Today, but not buttons), the title (crossed out when done), a line under it, and its length on the right (13px / 600 `--text-muted`), or "30m of 2h" once some is done. The line says "Done", its next session ("Thu 2:00pm", with " · placed by you" when locked), what didn't fit ("1h won't fit before Fri 5pm", in `--attention-text`), or "Not placed yet", with "Due Wed, Nov 18, 12:00pm · " in front for one due before the project.
+- **Dialog:** "New project" or "Edit project", built like the Add item dialog. Primary button "Add" or "Save" ("Planning..."). Fields in order:
+  1. **Title**, placeholder "Lab report".
+  2. **Due**: date and time, as in Add item's "before a deadline". Hint: "Every subtask is planned before this."
+  3. **Subtasks**: one row each, in order: a title input, a 76px estimate input (placeholder "2h"), then three 32px icon buttons: move up, move down, remove. "Add subtask" (secondary, with a plus) adds an empty row. Editing adds the hint "Removing a subtask deletes it. Sessions it already had stay as a record."
+  4. **In order** switch: "Each subtask starts after the one above it ends." Off by default.
+  5. The total, "6h in all", as the summary line.
+  6. Editing: "Delete project" with a confirm step: "Delete Lab report?" / "Its subtasks and their sessions ahead go. Sessions that already happened stay as a record."
+- **Errors:** "Give the project a title.", "Pick a due date and time.", "That deadline has already passed.", "Add at least one subtask.", and under a row, "Give it a title." and "Use a length like 45m or 1h 30m.". A refusal from the server shows in the banner at the top of the body.
+- **Saving:** the whole project goes as one change, so it comes back as one new plan. The page switches to Week, where the compare view shows it to accept or discard. While a new plan waits, New project and Edit project are disabled and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before changing projects."
+- **Elsewhere:** a subtask's details popover adds "Part of Lab report", and its Today row reads "Lab report · 2h". A subtask is changed or deleted alone through its popover like any item.
+
 ## Keyboard shortcuts
 
 Draft by Claude, for Kaden to review. Single keys, no combinations to learn.
 
 | Key | Does | Where |
 | --- | --- | --- |
-| 1 / 2 | Week tab / Frames and rules tab | Anywhere |
-| N | New item | Week page |
+| 1 / 2 / 3 / 4 | Today tab / Week tab / Projects tab / Frames and rules tab | Anywhere |
+| N | New item (New project on the Projects page) | Week page, Projects page |
 | ← or K / → or J | Previous / next week | Week page |
 | T | This week | Week page |
 | S | Switch between the current plan and the new plan, like the plan toggle | Week page, while a proposal waits |
 | A | Accept the new plan, like Accept | Week page, while the new plan is on screen (not the current plan, where Accept is disabled too) |
-| Esc | Discard the new plan, like Discard | Week page, while a proposal waits, with no popover or dialog open (Esc closes those first) |
+| Esc | Back to edit, or Discard when no dialog made the new plan, like that button | Week page, while a proposal waits, with no popover or dialog open (Esc closes those first) |
 | E | Edit; for an occurrence, opens the This / All choice | A block under the mouse or with focus, or the item details popover |
 | Delete, Backspace or D | Delete; opens the confirm step, never deletes outright | A block under the mouse or with focus, or the item details popover |
 | F / R | New frame / New rule | Frames and rules page |
@@ -548,8 +587,8 @@ Draft by Claude, for Kaden to review. Single keys, no combinations to learn.
 - **Text input** (Milestone 3): 48px tall, `--surface`, 1px `--border`, radius `--radius-input`, 0 14px padding, 16px text. Its label sits above it with a 6px gap, at 13px / 600.
 - **Dropdown list option:** at least 44px tall, 15px text, 1px `--divider` between options. The selected option has an `--accent-tint` background, 600 weight and an `--accent` check on the right.
 - **Switch:** a 48 x 28px track (`--accent` when on) with a 22px white knob, inside a 44px tall hit area.
-- **Checkbox circle** (marking a block done, later): a 24px circle with a 2px `--checkbox-border`. When done, it's a filled `--accent` circle with a white check.
-- **Progress bar** (Today view, later): 8px tall `--border` track, `--accent` fill, radius 4px.
+- **Checkbox circle** (marking a block done, Today view): a 24px circle with a 2px `--checkbox-border` in a 44px hit area. When done, it's a filled 26px `--accent` circle with a white check.
+- **Progress bar** (Today view): 8px tall `--border` track, `--accent` fill, radius 4px.
 - **Focus:** the 2px `--accent` outline from `tokens.css`. Never remove it.
 
 ## Don'ts

@@ -154,6 +154,42 @@ def test_a_block_that_has_not_started_cant_be_answered(client: TestClient) -> No
     assert response.status_code == 422
 
 
+def starts(block: dict) -> datetime:
+    return datetime.fromisoformat(block["start"])
+
+
+def test_a_session_later_today_can_be_marked_done_early(client: TestClient, clock: Clock) -> None:
+    work = essay()
+    first = blocks_of(client, work)[0]
+    placed = sum(minutes(b) for b in blocks_of(client, work))
+    clock.moment = starts(first) - timedelta(minutes=50)  # the same morning, 50 minutes before it starts
+
+    shown = answered(client, first["id"], "yes")
+
+    [done] = [b for b in shown["blocks"] if b["id"] == first["id"]]
+    # Moved to end on the slot boundary at or before now, keeping its length.
+    end = starts(first) - timedelta(hours=1)
+    assert (done["status"], done["done_min"]) == ("done", 60)
+    assert (datetime.fromisoformat(done["start"]), datetime.fromisoformat(done["end"])) == (end - timedelta(hours=1), end)
+    assert sum(minutes(b) for b in blocks_of(client, work)) == placed  # the rest stays placed
+
+
+def test_only_yes_on_a_work_session_today_comes_early(client: TestClient, clock: Clock) -> None:
+    lecture()
+    work = essay()
+    [first, second, *_] = blocks_of(client, work)
+    talk = next(b for b in week(client)["blocks"] if b["title"] == "Lecture")
+    clock.moment = local(16, 8)  # Monday, before the lecture and before any essay session's day
+
+    for block, said in ((talk, "yes"), (first, "yes")):
+        response = client.post(f"/api/blocks/{block['id']}/check-in?week={WEEK}", json={"answer": said})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "It hasn't started yet."
+    clock.moment = starts(second) - timedelta(hours=1)
+    response = client.post(f"/api/blocks/{second['id']}/check-in?week={WEEK}", json={"answer": "no"})
+    assert response.status_code == 422  # only Yes can come early
+
+
 # On-miss policies
 
 

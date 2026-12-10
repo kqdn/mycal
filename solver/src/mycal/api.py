@@ -61,7 +61,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from mycal import checkins, store
+from mycal import checkins, projects, store
 from mycal.model import Block, BlockStatus, Constraint, FlexPreset, Item, ItemTemplate, OnMiss, Rule, Series, WorkFrame
 from mycal.presets import every_day_session
 from mycal.problem import floor_slot, is_kept, slot_start
@@ -169,6 +169,9 @@ class BlockOut(BaseModel):
     series_id: UUID | None = None  # set on an occurrence of a stored series
     occurrence_date: date | None = None  # an occurrence's date, so two of one series can be told apart
     due: datetime | None = None  # a "before a deadline" item's deadline
+    # The project a subtask belongs to (Milestone 10), so the page can name it and show its due date once.
+    project_id: UUID | None = None
+    project_title: str | None = None
     # Check-ins (Milestone 7): planned, done, partial, missed or unanswered, the
     # minutes done (partial or done), and the policy that ran on the missed part.
     checkable: bool = False
@@ -498,6 +501,8 @@ def delete_item(item_id: UUID, week: date, propose: bool = False) -> WeekOut:
         item = store.get_item(conn, item_id)
         if item is None or store.is_archived(conn, item_id):
             raise HTTPException(status_code=404, detail=ITEM_GONE)
+        if item.flex_preset is FlexPreset.PROJECT:
+            raise HTTPException(status_code=422, detail=NOT_A_PROJECT_ITEM)
         _no_proposal_waiting()
         moment = now()
         blocks = store.list_blocks(conn)
@@ -511,6 +516,8 @@ def delete_item(item_id: UUID, week: date, propose: bool = False) -> WeekOut:
             else:
                 checkins.skip_deleted_catch_up(target, item)
                 store.delete_item(target, item_id)
+            if item.parent_id is not None:
+                projects.tidy(target, item.parent_id)  # a subtask: the project's order and chain close the gap
 
         if propose and weeks:
             _change_and_plan(
@@ -552,6 +559,8 @@ def update_item(item_id: UUID, request: ItemIn, week: date) -> WeekOut:
         old = store.get_item(conn, item_id)
         if old is None:
             raise HTTPException(status_code=404, detail=ITEM_GONE)
+        if old.flex_preset is FlexPreset.PROJECT:
+            raise HTTPException(status_code=422, detail=NOT_A_PROJECT_ITEM)
         if not editable(old):
             raise HTTPException(status_code=422, detail=CUSTOM_NOT_EDITABLE)
         _no_proposal_waiting()
@@ -565,6 +574,9 @@ def update_item(item_id: UUID, request: ItemIn, week: date) -> WeekOut:
                 new.checkable = old.checkable
             if request.on_miss is None:
                 new.on_miss = old.on_miss
+            parent = store.get_item(conn, old.parent_id) if old.parent_id is not None else None
+            if parent is not None and parent.deadline is not None and new.deadline is not None and new.deadline > parent.deadline:
+                raise Invalid("A subtask can't be due after its project.")
         except Invalid as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         # A fixed event that started can still change its time until it's checked in (nothing is recorded
@@ -1493,6 +1505,421 @@ def repeat_out(series: Series) -> RepeatOut:
     )
 
 
+# Projects (Milestone 10)
+
+
+class SubtaskIn(BaseModel):
+    """A subtask as the project dialog collects it. Its deadline is the project's unless one is given (it can only be earlier)."""
+
+    title: str
+    estimate_min: int | None = None
+    max_chunk_min: int | None = None
+    deadline_date: date | None = None
+    deadline_time: time | None = None
+
+
+class ProjectIn(BaseModel):
+    """A new project: a title, a deadline in my timezone, whether its subtasks run in order, and its subtasks."""
+
+    title: str
+    deadline_date: date | None = None
+    deadline_time: time | None = None
+    in_order: bool = False
+    subtasks: list[SubtaskIn] = []
+    propose: bool = False  # see ItemIn
+
+
+class SubtaskEditIn(SubtaskIn):
+    """A subtask in a project edit: an existing one by `id`, or a new one without."""
+
+    id: UUID | None = None
+
+
+class ProjectEditIn(BaseModel):
+    """A changed project, as one change (one new plan to accept).
+
+    `subtasks`, when given, is the whole list in its new order: existing subtasks by id (changed
+    as given), new ones without an id, and any left out are deleted (archived with history).
+    Otherwise `order` can list the subtask ids in a new order; left out, the order stays.
+    """
+
+    title: str
+    deadline_date: date | None = None
+    deadline_time: time | None = None
+    in_order: bool = False
+    order: list[UUID] | None = None
+    subtasks: list[SubtaskEditIn] | None = None
+    propose: bool = False
+
+
+class NewSubtaskIn(SubtaskIn):
+    propose: bool = False
+
+
+class SubtaskOut(BaseModel):
+    id: UUID
+    title: str
+    estimate_min: int  # the work it has in all, as of now
+    done_min: int  # minutes done so far
+    done: bool  # all of its work is done
+    deadline: datetime
+    own_deadline: bool  # due before the project is
+    next_start: datetime | None = None  # its next session that hasn't ended
+    next_end: datetime | None = None
+    locked: bool = False  # that session was placed by hand
+    left_over: str | None = None  # "1h won't fit before Fri 5pm" when some of its work has no session
+
+
+class ProjectOut(BaseModel):
+    id: UUID
+    title: str
+    deadline: datetime
+    deadline_date: date  # local, for the dialog
+    deadline_time: time
+    in_order: bool
+    subtasks: list[SubtaskOut]
+    done_count: int  # subtasks done
+    done_min: int  # minutes done across its subtasks
+    total_min: int  # minutes of work across its subtasks
+    at_risk: bool  # some of its work didn't fit before it's due
+
+
+PROJECT_GONE = "That project no longer exists."
+NOT_A_PROJECT_ITEM = "That's a project. Change it on its page in Projects."
+PROJECT_DOES_NOT_FIT = (
+    "Not all of it fits before it's due: there isn't enough free time in your work frames. "
+    "Try a later deadline or smaller estimates."
+)
+
+
+@app.get("/api/projects")
+def list_projects() -> list[ProjectOut]:
+    """Every project, soonest deadline first, with its subtasks and progress."""
+    with database() as (conn, settings):
+        moment = now()
+        _plan_this_week(conn, settings, moment)
+        projects = [_project_out(conn, settings, p, moment) for p in store.list_projects(conn)]
+        return sorted(projects, key=lambda p: (p.deadline, p.title))
+
+
+@app.get("/api/projects/{project_id}")
+def get_project(project_id: UUID) -> ProjectOut:
+    with database() as (conn, settings):
+        moment = now()
+        project = _project_or_404(conn, project_id)
+        _plan_this_week(conn, settings, moment)
+        return _project_out(conn, settings, project, moment)
+
+
+@app.post("/api/projects", status_code=201)
+def add_project(request: ProjectIn, week: date) -> WeekOut:
+    """Add a project and its subtasks, re-plan the weeks they reach and return the viewed `week`.
+
+    Like adding an item, it's all or nothing: 422 if its work doesn't fit before it's due
+    (with `propose`, the new plan lists what didn't fit instead).
+    """
+    with database() as (conn, settings):
+        moment = now()
+        _no_proposal_waiting()
+        try:
+            deadline = _project_deadline(request, settings, moment)
+            project = projects.project_item(_project_title(request.title), deadline, request.in_order)
+            subtasks = [_subtask(s, project, settings, moment) for s in request.subtasks]
+        except Invalid as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        subtasks = projects.chained(project, subtasks)
+        project = projects.with_order(project, subtasks)
+
+        def change(target: sqlite3.Connection) -> None:
+            store.put_item(target, project)
+            for subtask in subtasks:
+                store.put_item(target, subtask)
+
+        _change_project_and_plan(
+            conn, settings, change, subtasks, [], moment, f"Add {project.title}" if request.propose else None, ADD_TIMED_OUT
+        )
+        log.info("added project %r with %d subtasks", project.title, len(subtasks))
+        return _view(conn, settings, week, moment)
+
+
+@app.put("/api/projects/{project_id}")
+def update_project(project_id: UUID, request: ProjectEditIn, week: date) -> WeekOut:
+    """Change a project's title, deadline, order or whether it runs in order, and re-plan its subtasks.
+
+    A subtask due when the project was moves with the deadline; one with an earlier deadline of its own
+    keeps it, unless the project's new deadline is earlier still.
+    """
+    with database() as (conn, settings):
+        old = _project_or_404(conn, project_id)
+        _no_proposal_waiting()
+        moment = now()
+        try:
+            deadline = _project_deadline(request, settings, moment, check_past=False)
+            if deadline != old.deadline and deadline <= moment:
+                raise Invalid("That deadline has already passed.")
+            title = _project_title(request.title)
+        except Invalid as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        current = projects.ordered(old, store.list_subtasks(conn, project_id))
+        if request.order is not None:
+            if sorted(request.order) != sorted(s.id for s in current):
+                raise HTTPException(status_code=422, detail="The order has to list each of the project's subtasks once.")
+            by_id = {s.id: s for s in current}
+            current = [by_id[i] for i in request.order]
+        params = old.preset_params | {"in_order": request.in_order}
+        project = replace(old, title=title, deadline=deadline, preset_params=params)
+        moved = [replace(s, deadline=projects.moved_deadline(s, old.deadline, deadline)) for s in current]
+        removed: list[Item] = []
+        if request.subtasks is not None:
+            moved, removed = _edited_subtasks(request.subtasks, moved, project, settings, moment)
+        subtasks = projects.chained(project, moved, {s.id for s in removed})
+        project = projects.with_order(project, subtasks)
+        history = _with_history(store.list_blocks(conn))
+
+        def change(target: sqlite3.Connection) -> None:
+            store.put_item(target, project)
+            for gone in removed:
+                if gone.id in history:
+                    store.archive_item(target, gone.id, moment)
+                else:
+                    store.delete_item(target, gone.id)
+            for subtask in subtasks:
+                store.put_item(target, subtask)
+
+        _change_project_and_plan(
+            conn, settings, change, subtasks, current, moment,
+            f"Change {project.title}" if request.propose else None, EDIT_TIMED_OUT,
+        )
+        log.info("edited project %r", project.title)
+        return _view(conn, settings, week, moment)
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: UUID, week: date, propose: bool = False) -> WeekOut:
+    """Delete a project and its subtasks. With check-in history, they are archived instead (like an item)."""
+    with database() as (conn, settings):
+        project = _project_or_404(conn, project_id)
+        _no_proposal_waiting()
+        moment = now()
+        subtask_ids = {s.id for s in store.list_subtasks(conn, project_id)}
+        blocks = store.list_blocks(conn)
+        weeks = weeks_of_blocks([b for b in blocks if b.item_id in subtask_ids], settings.timezone)
+        history = bool(subtask_ids & _with_history(blocks))
+
+        def change(target: sqlite3.Connection) -> None:
+            if history:
+                store.archive_item(target, project_id, moment)
+            else:
+                store.delete_item(target, project_id)  # its subtasks and their blocks go with it
+
+        if propose and weeks:
+            _change_and_plan(
+                conn, settings, change, weeks[0], weeks[-1], moment, log_name=f"deleting {project.title!r}",
+                timed_out=CHANGE_TIMED_OUT, broke=items_would_not_fit, propose=f"Delete {project.title}",
+            )
+            return _view(conn, settings, week, moment)
+        change(conn)
+        try:
+            if weeks:
+                plan_weeks(conn, settings, weeks[0], weeks[-1], moment)
+        except PlannerTimeout as error:
+            log.warning("re-planning after deleting project %s: %s", project_id, error)
+        return _view(conn, settings, week, moment)
+
+
+@app.post("/api/projects/{project_id}/subtasks", status_code=201)
+def add_subtask(project_id: UUID, request: NewSubtaskIn, week: date) -> WeekOut:
+    """Add a subtask at the end of the project and plan it. Change or delete one through /api/items."""
+    with database() as (conn, settings):
+        project = _project_or_404(conn, project_id)
+        _no_proposal_waiting()
+        moment = now()
+        try:
+            subtask = _subtask(request, project, settings, moment)
+        except Invalid as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+        def change(target: sqlite3.Connection) -> None:
+            store.put_item(target, subtask)
+            projects.tidy(target, project_id)
+
+        _change_project_and_plan(
+            conn, settings, change, [subtask], [], moment, f"Add {subtask.title}" if request.propose else None, ADD_TIMED_OUT
+        )
+        log.info("added subtask %r to %r", subtask.title, project.title)
+        return _view(conn, settings, week, moment)
+
+
+def _edited_subtasks(
+    listed: list[SubtaskEditIn], current: list[Item], project: Item, settings: SolverSettings, moment: datetime
+) -> tuple[list[Item], list[Item]]:
+    """The subtasks as listed (existing ones changed, new ones added), and the current ones left out.
+
+    `current` already has the project's new deadline applied. An existing subtask given no deadline keeps
+    the one it has; any given deadline must lie ahead. Raises HTTPException (422) with a sentence.
+    """
+    by_id = {s.id: s for s in current}
+    ids = [s.id for s in listed if s.id is not None]
+    if len(set(ids)) != len(ids) or any(i not in by_id for i in ids):
+        raise HTTPException(status_code=422, detail="Each subtask can be listed once, and only this project's.")
+    result = []
+    for request in listed:
+        try:
+            built = _subtask(request, project, settings, moment)
+        except Invalid as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if request.id is None:
+            result.append(built)
+            continue
+        old = by_id[request.id]
+        own = request.deadline_date is not None or request.deadline_time is not None
+        result.append(
+            replace(
+                old,
+                title=built.title,
+                estimate_min=built.estimate_min,
+                max_chunk_min=built.max_chunk_min,
+                deadline=built.deadline if own else old.deadline,
+            )
+        )
+    return result, [s for s in current if s.id not in set(ids)]
+
+
+def _project_or_404(conn: sqlite3.Connection, project_id: UUID) -> Item:
+    project = store.get_item(conn, project_id)
+    if project is None or project.flex_preset is not FlexPreset.PROJECT or store.is_archived(conn, project_id):
+        raise HTTPException(status_code=404, detail=PROJECT_GONE)
+    return project
+
+
+def _project_title(title: str) -> str:
+    if not title.strip():
+        raise Invalid("Give the project a title.")
+    return title.strip()
+
+
+def _project_deadline(request: ProjectIn | ProjectEditIn, settings: SolverSettings, moment: datetime, check_past: bool = True) -> datetime:
+    day = _need(request.deadline_date, "Pick a due date.")
+    clock = _need(request.deadline_time, "Pick a due time.")
+    deadline = datetime.combine(day, clock, tzinfo=ZoneInfo(settings.timezone)).astimezone(UTC)
+    if check_past and deadline <= moment:
+        raise Invalid("That deadline has already passed.")
+    return deadline
+
+
+def _subtask(request: SubtaskIn, project: Item, settings: SolverSettings, moment: datetime) -> Item:
+    """A subtask through the same checks as a "before a deadline" item. Raises Invalid with a message for the dialog."""
+    assert project.deadline is not None
+    due = project.deadline.astimezone(ZoneInfo(settings.timezone))
+    own = request.deadline_date is not None or request.deadline_time is not None
+    form = ItemIn(
+        week_start=monday(due.date()),
+        title=request.title,
+        preset="before_deadline",
+        deadline_date=request.deadline_date or due.date(),
+        deadline_time=request.deadline_time or due.time(),
+        estimate_min=request.estimate_min,
+        max_chunk_min=request.max_chunk_min,
+    )
+    item = to_item(form, settings, moment)
+    if own and item.deadline is not None and item.deadline > project.deadline:
+        raise Invalid("A subtask can't be due after its project.")
+    return projects.subtask_item(project, item.title, item.estimate_min or 0, item.max_chunk_min, item.deadline if own else None)
+
+
+def _change_project_and_plan(
+    conn: sqlite3.Connection,
+    settings: SolverSettings,
+    change: Callable[[sqlite3.Connection], None],
+    subtasks: list[Item],
+    before: list[Item],
+    moment: datetime,
+    propose: str | None,
+    timed_out: str,
+) -> None:
+    """Apply a project change and re-plan the weeks its subtasks were and can be in, all or nothing.
+
+    Refused (422) if a subtask's work doesn't all fit before it's due; with `propose`, the new plan
+    lists it instead. With no subtask to plan, the change is saved without planning.
+    """
+    blocks = store.list_blocks(conn)
+    open_from = open_from_moment(moment, settings.slot_min)
+    ids = {s.id for s in before}
+    current = [b for b in blocks if b.item_id in ids and b.status is BlockStatus.PLANNED and not b.locked and b.start >= open_from]
+    weeks = weeks_of_blocks(current, settings.timezone)
+    for subtask in subtasks:
+        if weeks_touched(subtask, settings.timezone, moment):
+            weeks += span_for_item(subtask, settings.timezone, moment)
+    if not weeks:
+        change(conn)
+        return
+
+    def all_placed(trial: sqlite3.Connection) -> None:
+        trial_blocks = store.list_blocks(trial)
+        frames = store.list_work_frames(trial)
+        if any(remaining_min(effective_item(s, trial_blocks, frames, settings, moment), trial_blocks) > 0 for s in subtasks):
+            raise HTTPException(status_code=422, detail=PROJECT_DOES_NOT_FIT)
+
+    _change_and_plan(
+        conn, settings, change, min(weeks), max(weeks), moment, log_name=repr(propose or "project change"),
+        timed_out=timed_out, broke=items_would_not_fit, check=all_placed, propose=propose,
+    )
+
+
+def _plan_this_week(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> None:
+    """Plan this week (and the deadline weeks it reaches) if it isn't yet, so left-over work is known."""
+    try:
+        _ensure_planned(conn, settings, local_monday(moment, settings.timezone), moment)
+    except PlannerTimeout as error:
+        log.warning("planning this week for projects: %s", error)
+
+
+def _project_out(conn: sqlite3.Connection, settings: SolverSettings, project: Item, moment: datetime) -> ProjectOut:
+    assert project.deadline is not None
+    blocks = store.list_blocks(conn)
+    frames = store.list_work_frames(conn)
+    subtasks = projects.ordered(project, store.list_subtasks(conn, project.id))
+    first = local_monday(moment, settings.timezone)
+    last = max(first, due_week(replace(project, flex_preset=FlexPreset.BEFORE_DEADLINE), settings.timezone) or first)
+    left = left_over_min(conn, settings, first, last, moment)
+    out = []
+    for subtask in subtasks:
+        # Its whole estimate, rounded to the slot grid like the planner's (done work included).
+        estimate = effective_item(subtask, blocks, frames, settings, moment).estimate_min or 0
+        progress = projects.subtask_progress(subtask, estimate, blocks, moment)
+        nxt = progress.next_block
+        missing = left.get(subtask.id)
+        out.append(
+            SubtaskOut(
+                id=subtask.id,
+                title=subtask.title,
+                estimate_min=estimate,
+                done_min=progress.done_min,
+                done=progress.done,
+                deadline=subtask.deadline or project.deadline,
+                own_deadline=subtask.deadline is not None and subtask.deadline < project.deadline,
+                next_start=nxt.start if nxt else None,
+                next_end=nxt.end if nxt else None,
+                locked=bool(nxt and nxt.locked),
+                left_over=left_over_message(missing[0], missing[1], settings.timezone) if missing else None,
+            )
+        )
+    due = project.deadline.astimezone(ZoneInfo(settings.timezone))
+    return ProjectOut(
+        id=project.id,
+        title=project.title,
+        deadline=project.deadline,
+        deadline_date=due.date(),
+        deadline_time=due.time(),
+        in_order=projects.in_order(project),
+        subtasks=out,
+        done_count=sum(s.done for s in out),
+        done_min=sum(s.done_min for s in out),
+        total_min=sum(s.estimate_min for s in out),
+        at_risk=any(s.left_over for s in out),
+    )
+
+
 # Work frames
 
 
@@ -2377,6 +2804,8 @@ def _week_out(conn: sqlite3.Connection, settings: SolverSettings, week_start: da
     acks = store.shortfall_acks(conn)
     history = _with_history(every_block)
     in_week = {items[b.item_id].series_id for b in blocks} | {i.series_id for i in items.values() if i.id in waiting}
+    parents = {items[b.item_id].parent_id for b in blocks} - {None}
+    project_titles = {p.id: p.title for p in (store.get_item(conn, i) for i in parents if i) if p and p.flex_preset is FlexPreset.PROJECT}
     return WeekOut(
         week_start=week_start,
         timezone=settings.timezone,
@@ -2399,6 +2828,8 @@ def _week_out(conn: sqlite3.Connection, settings: SolverSettings, week_start: da
                 series_id=_stored(items[b.item_id].series_id, stored_series),
                 occurrence_date=items[b.item_id].occurrence_date,
                 due=items[b.item_id].deadline if items[b.item_id].flex_preset is FlexPreset.BEFORE_DEADLINE else None,
+                project_id=items[b.item_id].parent_id if items[b.item_id].parent_id in project_titles else None,
+                project_title=project_titles.get(items[b.item_id].parent_id) if items[b.item_id].parent_id else None,
                 checkable=items[b.item_id].checkable,
                 status=b.status.value,
                 done_min=b.actual_min if b.status in (BlockStatus.DONE, BlockStatus.PARTIAL) else None,

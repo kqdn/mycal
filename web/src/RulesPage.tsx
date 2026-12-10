@@ -1,32 +1,44 @@
 import { useEffect, useRef, useState } from 'react'
 import { listFrames, listRules, loadWeek, WeekError } from './api'
 import { FrameDialog } from './FrameDialog'
-import { frameDetail, frameLabel, type FrameOut } from './frameForm'
+import type { Draft } from './draft'
+import { frameDetail, frameLabel, type FrameForm, type FrameOut } from './frameForm'
 import { RuleDialog } from './RuleDialog'
-import { ruleDetail, ruleFormFrom, ruleLabel, ruleSentence, sortRules, type RuleOut } from './ruleForm'
+import { ruleDetail, ruleFormFrom, ruleLabel, ruleSentence, sortRules, type RuleForm, type RuleOut } from './ruleForm'
 import type { DateString } from './time'
 import { useShortcuts } from './useShortcuts'
 
 interface Props {
   week: DateString // the week last viewed; changes return it and the Week tab shows it
-  onChanged: () => void // a change was made as a proposal: show it on the Week tab
+  // A change was made as a proposal: show it on the Week tab, with the form for Back to edit (null after a delete).
+  onChanged: (draft: Draft | null) => void
+  resume?: Draft | null // Back to edit: open this frame or rule dialog as it was
+  onResumed?: () => void // the resumed dialog is open, so it isn't opened again
 }
 
 type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; rows: T[] }
 type Focus = { section: 'frame' | 'rule'; ids: Set<string>; edited?: string; deleted: boolean }
 
 /** The Frames and rules page (web/DESIGN.md, "Frames and rules"). */
-export function RulesPage({ week, onChanged }: Props) {
+export function RulesPage({ week, onChanged, resume, onResumed }: Props) {
   const [frames, setFrames] = useState<Load<FrameOut>>({ status: 'loading' })
   const [rules, setRules] = useState<Load<RuleOut>>({ status: 'loading' })
   const [reload, setReload] = useState(0)
   // The planner's slot size, for "Planned as" under a daily limit. From the week, never hardcoded.
   const [slotMin, setSlotMin] = useState<number | null>(null)
   // The open dialog: closed, or adding or editing a frame or a rule.
-  const [frameDialog, setFrameDialog] = useState<{ editing?: FrameOut } | null>(null)
-  const [ruleDialog, setRuleDialog] = useState<{ editing?: RuleOut } | null>(null)
+  const [frameDialog, setFrameDialog] = useState<{ editing?: FrameOut; draft?: FrameForm } | null>(() =>
+    resume?.kind === 'frame' ? { editing: resume.editing, draft: resume.form } : null,
+  )
+  const [ruleDialog, setRuleDialog] = useState<{ editing?: RuleOut; draft?: RuleForm } | null>(() =>
+    resume?.kind === 'rule' ? { editing: resume.editing, draft: resume.form } : null,
+  )
   // Where focus goes once the lists have reloaded: a saved row, or the section's add button after a delete.
   const focusAfter = useRef<Focus | null>(null)
+
+  useEffect(() => {
+    if (resume) onResumed?.()
+  }, [resume, onResumed])
 
   useEffect(() => {
     let current = true
@@ -66,12 +78,12 @@ export function RulesPage({ week, onChanged }: Props) {
     if (id) document.querySelector<HTMLElement>(`[data-${target.section}="${id}"]`)?.focus()
   }, [frames, rules])
 
-  function saved(section: 'frame' | 'rule', editing: { id: string } | undefined, deleted: boolean) {
+  function saved(section: 'frame' | 'rule', editing: { id: string } | undefined, draft: Draft | null, deleted: boolean) {
     const list = section === 'frame' ? frames : rules
     const ids = new Set(list.status === 'ready' ? list.rows.map((row) => row.id) : [])
     focusAfter.current = { section, ids, edited: editing?.id, deleted }
     setReload((n) => n + 1)
-    onChanged()
+    onChanged(draft)
   }
 
   const loadError = frames.status === 'error' ? frames.message : rules.status === 'error' ? rules.message : null
@@ -184,9 +196,10 @@ export function RulesPage({ week, onChanged }: Props) {
           key={frameDialog.editing?.id ?? 'new'}
           week={week}
           editing={frameDialog.editing}
+          draft={frameDialog.draft}
           onClose={() => setFrameDialog(null)}
-          onSaved={() => saved('frame', frameDialog.editing, false)}
-          onDeleted={() => saved('frame', frameDialog.editing, true)}
+          onSaved={(form, w) => saved('frame', frameDialog.editing, w.proposal ? { kind: 'frame', editing: frameDialog.editing, form } : null, false)}
+          onDeleted={() => saved('frame', frameDialog.editing, null, true)}
         />
       )}
 
@@ -196,9 +209,10 @@ export function RulesPage({ week, onChanged }: Props) {
           week={week}
           slotMin={slotMin}
           editing={ruleDialog.editing}
+          draft={ruleDialog.draft}
           onClose={() => setRuleDialog(null)}
-          onSaved={() => saved('rule', ruleDialog.editing, false)}
-          onDeleted={() => saved('rule', ruleDialog.editing, true)}
+          onSaved={(form, w) => saved('rule', ruleDialog.editing, w.proposal ? { kind: 'rule', editing: ruleDialog.editing, form } : null, false)}
+          onDeleted={() => saved('rule', ruleDialog.editing, null, true)}
         />
       )}
     </main>

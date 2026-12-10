@@ -90,6 +90,8 @@ def compile_windows(
         windows = _horizon_windows(work_frames, timezone, horizon_start, horizon_end)
     elif preset is FlexPreset.CUSTOM:
         windows = _param(params, "windows", list)
+    elif preset is FlexPreset.PROJECT:
+        return []  # a project's work is in its subtasks
     else:
         raise ValueError(f"Unknown preset {preset!r}")
 

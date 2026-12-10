@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { answerCheckIn, previewCheckIn, WeekError, type CheckInPreview, type Week } from './api'
 import {
   ACTION_LABELS,
@@ -18,6 +18,7 @@ import {
   type CheckInTarget,
   type MissTile,
 } from './checkIn'
+import type { CatchUpDraft } from './draft'
 import { FieldError } from './fields'
 import { whenLine } from './itemDetails'
 import { formFrom, missHint, type DayContext, type ItemRequest } from './itemForm'
@@ -31,18 +32,26 @@ interface Props {
   weekStart: DateString // the viewed week, which the answer returns
   frames: DayContext['frames'] // for the catch-up item dialog
   slotMin: number
+  // The answer (and a changed catch-up item) as it was when its save came back as a new plan,
+  // reopened by Back to edit.
+  draft?: CheckInDraft
   onClose: () => void
-  onSaved: (week: Week) => void
+  onSaved: (week: Week, draft: CheckInDraft) => void // with what was sent, for Back to edit
+}
+
+export interface CheckInDraft {
+  form: CheckInForm
+  catchUp: CatchUpDraft | null
 }
 
 /**
  * The check-in dialog (web/DESIGN.md, "Check-ins"): Yes, Partly or No for one
  * session, and what happens to the time missed. Mounted while open.
  */
-export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, onClose, onSaved }: Props) {
+export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, draft, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
-  const [form, setForm] = useState<CheckInForm>(() => emptyCheckIn(target))
+  const [form, setForm] = useState<CheckInForm>(() => draft?.form ?? emptyCheckIn(target))
   const [showErrors, setShowErrors] = useState(false)
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
@@ -58,7 +67,9 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, on
     preview: null,
     error: null,
   })
-  const [editingCatchUp, setEditingCatchUp] = useState(false)
+  const [editingCatchUp, setEditingCatchUp] = useState(Boolean(draft?.catchUp))
+  // A catch-up item changed before Back to edit: its dialog reopens on top, as it was.
+  const [catchUpDraft, setCatchUpDraft] = useState<CatchUpDraft | null>(draft?.catchUp ?? null)
   const asked = previewRequest(form, target)
   const askedKey = asked === null ? '' : JSON.stringify(asked)
   const preview = previewed.key === askedKey ? previewed.preview : null
@@ -84,7 +95,9 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, on
     }
   }, [askedKey, target.block_id])
 
-  useEffect(() => {
+  // A layout effect runs before the catch-up dialog's own (plain) effect, so after Back to edit
+  // this one opens first and the catch-up one opens on top of it.
+  useLayoutEffect(() => {
     const element = dialog.current
     if (element && !element.open) element.showModal()
     element?.querySelector<HTMLElement>('[role="radio"]')?.focus()
@@ -111,7 +124,7 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, on
     try {
       const request = checkInRequest(form, question !== null)
       const week = await answerCheckIn(target.block_id, { ...request, propose: checkInProposes(request, target.on_miss) }, weekStart)
-      onSaved(week)
+      onSaved(week, { form, catchUp: null })
       dialog.current?.close()
     } catch (error) {
       if (error instanceof WeekError && error.kind === 'confirm') setQuestion(error.message)
@@ -124,6 +137,11 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, on
     // A changed catch-up item always moves work, so it is always a proposal.
     return answerCheckIn(target.block_id, { ...checkInRequest(form, question !== null), catch_up: request, propose: true }, weekStart)
   }
+
+  // The catch-up item's dialog starts from the draft, or from what the server would add.
+  const catchUp: CatchUpDraft | null =
+    catchUpDraft ??
+    (preview?.catch_up ? { form: formFrom(preview.catch_up, today()), weekStart: preview.catch_up.week_start } : null)
 
   const length = lengthMin(target)
   const tile = preview === null ? null : missTile(preview, slotMin)
@@ -246,16 +264,19 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, on
         </div>
       </form>
 
-      {editingCatchUp && preview?.catch_up && (
+      {editingCatchUp && catchUp && (
         <NewItemDialog
           weekStart={weekStart}
           timezone={timezone}
           frames={frames}
           slotMin={slotMin}
-          catchUp={{ form: formFrom(preview.catch_up, today()), weekStart: preview.catch_up.week_start, save: saveCatchUp }}
-          onClose={() => setEditingCatchUp(false)}
-          onSaved={(week) => {
-            onSaved(week)
+          catchUp={{ ...catchUp, save: saveCatchUp }}
+          onClose={() => {
+            setEditingCatchUp(false)
+            setCatchUpDraft(null)
+          }}
+          onSaved={(week, itemForm) => {
+            onSaved(week, { form, catchUp: { form: itemForm, weekStart: catchUp.weekStart } })
             dialog.current?.close()
           }}
         />

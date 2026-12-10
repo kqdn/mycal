@@ -143,6 +143,9 @@ export function ItemPopover({
       {target.kind === 'block' && dueLine(target.block, timezone) && (
         <p className="popover-kind">{dueLine(target.block, timezone)}</p>
       )}
+      {target.kind === 'block' && target.block.project_title && (
+        <p className="popover-kind">Part of {target.block.project_title}</p>
+      )}
 
       {repeat && <p className="popover-kind">{repeatLine(repeat)}</p>}
       {checkInText && <p className="popover-check-in">{checkInText}</p>}

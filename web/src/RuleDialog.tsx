@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { addRule, deleteRule, listTargets, updateRule, WeekError } from './api'
+import { addRule, deleteRule, listTargets, updateRule, WeekError, type Week } from './api'
 import { Check, FieldError, WeekdayPicker } from './fields'
 import { plannedHint } from './itemForm'
 import {
@@ -26,19 +26,20 @@ interface Props {
   week: DateString // the week to return after a change (the one last viewed)
   slotMin: number | null // for "Planned as" under a daily limit; null if the week isn't loaded
   editing?: RuleOut
+  draft?: RuleForm // the form as it was when its save came back as a new plan (Back to edit)
   onClose: () => void
-  onSaved: () => void
+  onSaved: (form: RuleForm, week: Week) => void
   onDeleted: () => void
 }
 
 const CANT_REACH = "Can't reach the planner. Is uv run mycal-api running?"
 
 /** The New rule and Edit rule dialog (web/DESIGN.md, "Frames and rules"). Mounted while open. */
-export function RuleDialog({ week, slotMin, editing, onClose, onSaved, onDeleted }: Props) {
+export function RuleDialog({ week, slotMin, editing, draft, onClose, onSaved, onDeleted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const cancelDelete = useRef<HTMLButtonElement>(null)
-  const [form, setForm] = useState<RuleForm>(() => (editing ? ruleFormFrom(editing) : emptyRuleForm()))
+  const [form, setForm] = useState<RuleForm>(() => draft ?? (editing ? ruleFormFrom(editing) : emptyRuleForm()))
   const [touched, setTouched] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
@@ -119,9 +120,8 @@ export function RuleDialog({ week, slotMin, editing, onClose, onSaved, onDeleted
     setServerError(null)
     try {
       const request = toRuleRequest(form)
-      if (editing) await updateRule(editing.id, request, week)
-      else await addRule(request, week)
-      onSaved()
+      const saved = editing ? await updateRule(editing.id, request, week) : await addRule(request, week)
+      onSaved(form, saved)
       dialog.current?.close()
     } catch (error) {
       setServerError(error instanceof WeekError ? error.message : CANT_REACH)

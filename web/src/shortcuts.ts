@@ -3,8 +3,9 @@
 // See web/DESIGN.md, "Keyboard shortcuts".
 
 export type Action =
-  | { type: 'tab'; view: 'week' | 'rules' }
+  | { type: 'tab'; view: View }
   | { type: 'newItem' }
+  | { type: 'newProject' }
   | { type: 'moveWeek'; days: -7 | 7 }
   | { type: 'thisWeek' }
   | { type: 'switchPlan' }
@@ -24,8 +25,11 @@ export interface KeyPress {
   target: EventTarget | null
 }
 
+/** The app's pages, in tab order: 1 Today, 2 Week, 3 Projects, 4 Frames and rules. */
+export type View = 'today' | 'week' | 'projects' | 'rules'
+
 export interface Where {
-  view: 'week' | 'rules'
+  view: View
   dialogOpen: boolean // a modal dialog (adding or editing) is open
   popoverOpen: boolean // the item details popover is open
   anyPopoverOpen: boolean // any popover is open (item details, Move which?, the shortcuts list): Escape closes it
@@ -34,15 +38,17 @@ export interface Where {
 
 /** The shortcuts as the help panel lists them, in order. */
 export const SHORTCUTS: { keys: string[]; label: string; where: string }[] = [
-  { keys: ['1'], label: 'Week', where: 'Anywhere' },
-  { keys: ['2'], label: 'Frames and rules', where: 'Anywhere' },
-  { keys: ['N'], label: 'New item', where: 'Week' },
+  { keys: ['1'], label: 'Today', where: 'Anywhere' },
+  { keys: ['2'], label: 'Week', where: 'Anywhere' },
+  { keys: ['3'], label: 'Projects', where: 'Anywhere' },
+  { keys: ['4'], label: 'Frames and rules', where: 'Anywhere' },
+  { keys: ['N'], label: 'New item (New project on Projects)', where: 'Week, Projects' },
   { keys: ['←', 'K'], label: 'Previous week', where: 'Week' },
   { keys: ['→', 'J'], label: 'Next week', where: 'Week' },
   { keys: ['T'], label: 'This week', where: 'Week' },
   { keys: ['S'], label: 'Switch between the current and new plan', where: 'Week, while a change waits' },
   { keys: ['A'], label: 'Accept the new plan', where: 'Week, while the new plan shows' },
-  { keys: ['Esc'], label: 'Discard the new plan', where: 'Week, while a change waits' },
+  { keys: ['Esc'], label: 'Back to edit (or Discard the new plan)', where: 'Week, while a change waits' },
   { keys: ['E'], label: 'Edit the item', where: 'Pointing at a block, or its details' },
   { keys: ['Delete', 'D'], label: 'Delete the item (asks first)', where: 'Pointing at a block, or its details' },
   { keys: ['F'], label: 'New frame', where: 'Frames and rules' },
@@ -85,8 +91,10 @@ export function shortcutFor(press: KeyPress, where: Where): Action | null {
     if (key === 'e') return { type: 'edit' }
     if (key === 'Delete' || key === 'Backspace' || key === 'd') return { type: 'delete' }
   }
-  if (key === '1') return { type: 'tab', view: 'week' }
-  if (key === '2') return { type: 'tab', view: 'rules' }
+  if (key === '1') return { type: 'tab', view: 'today' }
+  if (key === '2') return { type: 'tab', view: 'week' }
+  if (key === '3') return { type: 'tab', view: 'projects' }
+  if (key === '4') return { type: 'tab', view: 'rules' }
 
   if (where.view === 'week') {
     if (key === 'n') return { type: 'newItem' }
@@ -95,7 +103,9 @@ export function shortcutFor(press: KeyPress, where: Where): Action | null {
     if (key === 't') return { type: 'thisWeek' }
     if (key === 's') return { type: 'switchPlan' } // the page acts only while a proposal waits
     if (key === 'a') return { type: 'acceptPlan' } // and only while the new plan shows, like the Accept button
-  } else {
+  } else if (where.view === 'projects') {
+    if (key === 'n') return { type: 'newProject' }
+  } else if (where.view === 'rules') {
     if (key === 'f') return { type: 'newFrame' }
     if (key === 'r') return { type: 'newRule' }
   }

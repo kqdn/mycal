@@ -451,9 +451,25 @@ def item_source(conn: sqlite3.Connection, item_id: UUID) -> str | None:
 
 
 def list_items(conn: sqlite3.Connection, include_archived: bool = False) -> list[Item]:
-    """Every item, in the order added. Archived items only with include_archived."""
-    where = "" if include_archived else " WHERE archived = 0"
+    """Every item that holds work, in the order added. Archived items only with include_archived.
+
+    Projects are left out: they hold no work of their own, so nothing that plans,
+    checks in or shows blocks needs them (see list_projects).
+    """
+    where = " WHERE flex_preset != 'project'" + ("" if include_archived else " AND archived = 0")
     return [_item(conn, row) for row in conn.execute(f"SELECT * FROM items{where} ORDER BY rowid")]
+
+
+def list_projects(conn: sqlite3.Connection) -> list[Item]:
+    """Every project that isn't archived, in the order added (Milestone 10)."""
+    rows = conn.execute("SELECT * FROM items WHERE flex_preset = 'project' AND archived = 0 ORDER BY rowid")
+    return [_item(conn, row) for row in rows]
+
+
+def list_subtasks(conn: sqlite3.Connection, parent_id: UUID) -> list[Item]:
+    """An item's subtasks that aren't archived, in the order added."""
+    rows = conn.execute("SELECT * FROM items WHERE parent_id = ? AND archived = 0 ORDER BY rowid", (str(parent_id),))
+    return [_item(conn, row) for row in rows]
 
 
 def archive_item(conn: sqlite3.Connection, item_id: UUID, moment: datetime) -> list[Block]:
