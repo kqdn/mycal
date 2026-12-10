@@ -1529,14 +1529,26 @@ class ProjectIn(BaseModel):
     propose: bool = False  # see ItemIn
 
 
+class SubtaskEditIn(SubtaskIn):
+    """A subtask in a project edit: an existing one by `id`, or a new one without."""
+
+    id: UUID | None = None
+
+
 class ProjectEditIn(BaseModel):
-    """A changed project. `order` lists its subtask ids in their new order; left out, the order stays."""
+    """A changed project, as one change (one new plan to accept).
+
+    `subtasks`, when given, is the whole list in its new order: existing subtasks by id (changed
+    as given), new ones without an id, and any left out are deleted (archived with history).
+    Otherwise `order` can list the subtask ids in a new order; left out, the order stays.
+    """
 
     title: str
     deadline_date: date | None = None
     deadline_time: time | None = None
     in_order: bool = False
     order: list[UUID] | None = None
+    subtasks: list[SubtaskEditIn] | None = None
     propose: bool = False
 
 
@@ -1657,11 +1669,20 @@ def update_project(project_id: UUID, request: ProjectEditIn, week: date) -> Week
         params = old.preset_params | {"in_order": request.in_order}
         project = replace(old, title=title, deadline=deadline, preset_params=params)
         moved = [replace(s, deadline=projects.moved_deadline(s, old.deadline, deadline)) for s in current]
-        subtasks = projects.chained(project, moved)
+        removed: list[Item] = []
+        if request.subtasks is not None:
+            moved, removed = _edited_subtasks(request.subtasks, moved, project, settings, moment)
+        subtasks = projects.chained(project, moved, {s.id for s in removed})
         project = projects.with_order(project, subtasks)
+        history = _with_history(store.list_blocks(conn))
 
         def change(target: sqlite3.Connection) -> None:
             store.put_item(target, project)
+            for gone in removed:
+                if gone.id in history:
+                    store.archive_item(target, gone.id, moment)
+                else:
+                    store.delete_item(target, gone.id)
             for subtask in subtasks:
                 store.put_item(target, subtask)
 
@@ -1727,6 +1748,41 @@ def add_subtask(project_id: UUID, request: NewSubtaskIn, week: date) -> WeekOut:
         )
         log.info("added subtask %r to %r", subtask.title, project.title)
         return _view(conn, settings, week, moment)
+
+
+def _edited_subtasks(
+    listed: list[SubtaskEditIn], current: list[Item], project: Item, settings: SolverSettings, moment: datetime
+) -> tuple[list[Item], list[Item]]:
+    """The subtasks as listed (existing ones changed, new ones added), and the current ones left out.
+
+    `current` already has the project's new deadline applied. An existing subtask given no deadline keeps
+    the one it has; any given deadline must lie ahead. Raises HTTPException (422) with a sentence.
+    """
+    by_id = {s.id: s for s in current}
+    ids = [s.id for s in listed if s.id is not None]
+    if len(set(ids)) != len(ids) or any(i not in by_id for i in ids):
+        raise HTTPException(status_code=422, detail="Each subtask can be listed once, and only this project's.")
+    result = []
+    for request in listed:
+        try:
+            built = _subtask(request, project, settings, moment)
+        except Invalid as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if request.id is None:
+            result.append(built)
+            continue
+        old = by_id[request.id]
+        own = request.deadline_date is not None or request.deadline_time is not None
+        result.append(
+            replace(
+                old,
+                title=built.title,
+                estimate_min=built.estimate_min,
+                max_chunk_min=built.max_chunk_min,
+                deadline=built.deadline if own else old.deadline,
+            )
+        )
+    return result, [s for s in current if s.id not in set(ids)]
 
 
 def _project_or_404(conn: sqlite3.Connection, project_id: UUID) -> Item:

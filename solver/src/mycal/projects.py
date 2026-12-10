@@ -57,10 +57,11 @@ def with_order(project: Item, subtasks: list[Item]) -> Item:
     return replace(project, preset_params=project.preset_params | {"order": [str(s.id) for s in subtasks]})
 
 
-def chained(project: Item, subtasks: list[Item]) -> list[Item]:
+def chained(project: Item, subtasks: list[Item], removed: set[UUID] | None = None) -> list[Item]:
     """The subtasks (in order) with dependencies to match: each after the one before it when the
-    project runs in order, else none between them. Other dependencies are kept."""
-    ids = {s.id for s in subtasks}
+    project runs in order, else none between them. Other dependencies are kept, except on `removed`
+    subtasks (ones being deleted)."""
+    ids = {s.id for s in subtasks} | (removed or set())
     result = []
     for n, subtask in enumerate(subtasks):
         others = [d for d in subtask.depends_on if d not in ids]

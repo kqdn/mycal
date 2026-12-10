@@ -235,3 +235,44 @@ def test_a_project_needs_a_title_and_a_deadline_ahead(client: TestClient) -> Non
         response = client.post(f"/api/projects?week={WEEK}", json=request)
         assert response.status_code == 422, request
         assert response.json()["detail"] == message
+
+
+def test_one_edit_changes_adds_and_removes_subtasks(client: TestClient) -> None:
+    added(client, lab())
+    project = the_project(client)
+    design, build, write = project["subtasks"]
+    edit = {
+        "title": "Lab report", "deadline_date": "2026-11-20", "deadline_time": "17:00:00", "in_order": True,
+        "subtasks": [
+            {"id": build["id"], "title": "Build it", "estimate_min": 120},
+            {"title": "Proofread", "estimate_min": 30},
+            {"id": write["id"], "title": "Write up", "estimate_min": 60},
+        ],
+        "propose": True,
+    }
+
+    response = client.put(f"/api/projects/{project['id']}?week={WEEK}", json=edit)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["proposal"]["summary"] == "Change Lab report"
+    assert client.post(f"/api/proposal/accept?week={WEEK}").status_code == 200
+    project = the_project(client)
+    assert [(s["title"], s["estimate_min"]) for s in project["subtasks"]] == [
+        ("Build it", 120), ("Proofread", 30), ("Write up", 60),
+    ]
+    conn = store.connect(store.db_path())
+    assert store.get_item(conn, UUID(design["id"])) is None  # deleted: it had no history
+    by_title = {s.title: s for s in store.list_subtasks(conn, UUID(project["id"]))}
+    assert by_title["Proofread"].depends_on == [by_title["Build it"].id]
+    assert by_title["Write up"].depends_on == [by_title["Proofread"].id]
+
+
+def test_an_edit_lists_only_the_projects_own_subtasks(client: TestClient) -> None:
+    added(client, lab())
+    project = the_project(client)
+    edit = {"title": "Lab report", "deadline_date": "2026-11-20", "deadline_time": "17:00:00",
+            "subtasks": [{"id": str(UUID(int=1)), "title": "Elsewhere", "estimate_min": 60}]}
+
+    response = client.put(f"/api/projects/{project['id']}?week={WEEK}", json=edit)
+
+    assert response.status_code == 422
