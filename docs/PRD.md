@@ -28,7 +28,7 @@ The first version plans one person's schedule well; everything else waits.
 
 - Group scheduling and shared availability (Timeful-style)
 - Matching every TickTick premium feature
-- Collaboration, sharing, multiple users
+- Collaboration and sharing between users (each user has their own private schedule; see Milestone 11)
 
 ## Core concepts
 
@@ -315,7 +315,7 @@ The solver takes tasks, blocks, frames and constraints and returns placements. I
 **Fine to keep scrappy**
 
 - UI and styling (will be rebuilt once I know how I use it)
-- Auth, sync, multiple devices (local SQLite first)
+- Public-launch work (Google verification, privacy policy, scaling out solver workers) until real use calls for it; see Milestone 11
 - Performance (data is tiny)
 - Extra constraint types (the `kind` field makes them cheap to add)
 
@@ -325,7 +325,8 @@ The solver takes tasks, blocks, frames and constraints and returns placements. I
 | --- | --- | --- |
 | Frontend | React + TypeScript (Vite), installable as a PWA | One codebase on iOS, Mac and Windows; fastest iteration; web React is the most useful skill for internships |
 | Solver | Python service (FastAPI + OR-Tools CP-SAT) | CP-SAT has a first-class Python API; stays a pure function behind an endpoint |
-| Storage | SQLite first, Supabase later | Local and simple until sync matters |
+| Storage | SQLite through Milestone 10, then Supabase (Postgres + Auth) from Milestone 11 | Multiple users and devices: one account's data on every device, real sign-in, managed backups |
+| Hosting | API and solver on Fly.io or Railway; the PWA served by the API or a static host | Supabase can't run the Python solver, so it is its own service; stateless, so more instances can be added |
 | Escape hatch | Capacitor wrap or React Native for the phone | Only if PWA notifications or widgets fall short; components and logic mostly carry over |
 
 **Risk to test early:** check-in notifications on iPhone. They work for a PWA added to the home screen, but are more limited than native.
@@ -344,6 +345,7 @@ Between 7 and 8: click an empty slot in the week grid to open the New item dialo
 8. Preview and accept re-plans: every change (adding, editing or deleting an item, a check-in, a frame or rule edit) makes a proposed plan instead of saving one. The week shows it in the compare view (see Previewing an arrangement) with Accept and Discard. Discard keeps the old plan, and a new item or rescheduled work stays unscheduled until a plan with it is accepted. A week planned for the first time needs no Accept. A change never just fails: fixed events that overlap are planned and marked, and work that no longer fits is placed as far as it goes, with the rest listed (see the decision log, Nov 18). One proposal at a time; stepping through several options stays open. Done.
 9. Drag to move: drag a block to another time; a moved block locks, and the solver plans around it (see Manual moves lock blocks). A drop is a change like any other, so it shows its re-plan in the preview from Milestone 8. Unlocking hands the block back to the solver. Also "Still working: +15 min" on a session that started and has no check-in yet (say a catch-up lecture running long): the block grows by one slot (the slot setting, not a fixed 15) and locks, the item's estimate grows by the same amount, and the flexible blocks after it re-plan. Settled on Nov 19 (see the decision log): +15 min saves right away when no other block moves and shows a new plan when one does, so tapping twice gives +30 when nothing is in the way; it may run into a fixed event (marked as an overlap); fixed events can be dragged too. Done.
 10. Today view and projects: a Today tab with today's blocks, a daily progress bar, and a circle that marks a session done (any time today for a work session, once it starts for a fixed event). Then projects: an item with subtask items and a deadline, made and edited in the app, with a progress bar per project. Built in three steps: the Today view, projects in the API, projects in the page. Done.
+11. Accounts, Postgres and hosting: under 100 users for now (friends and classmates), built so going public needs no rewrite. Supabase Auth (email and Google sign-in); the PWA sends the user's token, and the API checks it and works out the user. The database stays behind the API: the browser never queries it directly. Every table gets a user_id (settings too, so each user has their own timezone and slot size), every query in the store filters by it, and Postgres row-level security is on as a second guard. mycal.store moves from sqlite3 to Postgres, with schema changes as versioned migrations. Nothing per-user lives in server memory or on local disk (solver/cache/ goes or moves into Postgres), so the API can run as more than one instance. Deleting an account deletes everything it owns. Then: move Kaden's current SQLite data into Kaden's own account, deploy, install the PWA on an iPhone, and test check-in notifications there (the early risk above). Google Calendar access, when sync comes, is asked for separately when a user turns it on, not at sign-in, so sign-in never needs Google's review.
 
 ## Open questions and decision log
 
@@ -357,12 +359,15 @@ Between 7 and 8: click an empty slot in the week grid to open the New item dialo
 - [ ] Follow-up: 5-minute slots would allow 10m lengths, but cost about 4.6x the deterministic time per solve. Measured Nov 15, 2026 on a stand-in (shifted copies of the template week, lighter than the real weeks): a 2-week span went from 1.37 to 6.28 units, and five weeks from 2.96 to 14.43 in total, all OPTIMAL. The real weeks needed 5.5 units per 2-week span at 15-minute slots, so 5-minute slots would likely land around 25, over the work limit of 10 (FEASIBLE or a planner timeout). Re-measure on the real week files before changing slot_min
 - [ ] Step through 3 to 5 different arrangements (see Many arrangements can tie for best). Milestone 8 shows one proposal at a time, which is enough for now
 - [ ] Balance only limits the fullest day; should a second term even out the other days too? Revisit if real weeks look uneven
+- [ ] Before going past 100 users (see Milestone 11): Google's verification review for calendar scopes (it can take weeks, so start early; until then Calendar access works in testing mode for up to 100 listed users), a privacy policy and terms, a landing page, rate limiting and monitoring
+- [ ] When re-plans start feeling slow under many users: a job queue with solver workers that scale out (each re-plan can take a few seconds of CPU)
 - [ ] Partial placement can shorten a block to a single slot. Should there be a minimum block length (say 30 minutes) below which a block is left out instead?
 
 **Decision log** (newest first)
 
 | Date | Decision |
 | --- | --- |
+| Dec 9, 2026 | Milestone 11 is accounts, Postgres and hosting, before Streaks and Google Calendar sync. Kaden wants multiple users: under 100 for now, possibly public later. So the plan moves from "SQLite first, Supabase later" to Supabase Postgres + Auth now, with the Python solver hosted on its own (Supabase can't run it). Built so going public needs no rewrite (user_id everywhere, row-level security, stateless API, migrations, account deletion); the public-launch work waits (open questions). Hosting first also makes iPhone notifications testable and gives Google Calendar OAuth a stable address |
 | Dec 9, 2026 | Milestone 10 (Today view and projects) is done, with Back to edit on the compare view. No next milestone is picked yet |
 | Dec 9, 2026 | Back to edit replaces Discard when a dialog made the waiting new plan. It (and Esc) drops the plan and reopens that dialog with everything typed, on its own page, so a plan you don't like costs no work: Save plans again, Cancel or Esc in the dialog throws it away. Covers item, repeating item, check-in (with a changed catch-up item), project, frame and rule dialogs. Plans with no form behind them (a drag, a popover or dialog Delete, the Today page, or after a page reload, since drafts live only in memory) keep Discard |
 | Dec 9, 2026 | Milestone 10, projects in the page (step 3 of 3). A Projects tab (1 Today, 2 Week, 3 Projects, 4 Frames and rules; N adds a project there) lists projects soonest due first, each with its due date, a status (On track, At risk when some of its work didn't fit before it's due, Done) and a bar that fills by minutes done of all its work, labelled "1 of 4 subtasks done". A project's own page lists its subtasks in order with their next session or what didn't fit. One dialog adds or edits a project with its whole subtask list (title and estimate per row, move up and down, remove, In order), because only one new plan can wait at a time: PUT /api/projects/{id} takes the list as `subtasks` (existing ones by id, new ones without, any left out deleted, or archived with history). Saving or deleting switches to the Week page, where the new plan waits to be accepted. A subtask's popover says "Part of" its project, and its Today row names it. Left out for now: a subtask's own earlier deadline in the dialog (the API takes it) and due-date pills in the grid (DESIGN.md still lists them as later) |
