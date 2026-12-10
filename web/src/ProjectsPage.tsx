@@ -13,6 +13,8 @@ import {
   type ProjectStatus,
 } from './projectForm'
 import { estimateLabel, type DateString } from './time'
+import { PlacedByYou } from './icons'
+import { usePhone } from './usePhone'
 
 type Loaded = { status: 'loading' } | { status: 'ready'; projects: ProjectOut[] } | { status: 'error'; message: string }
 
@@ -46,6 +48,7 @@ export function ProjectsPage({
   resume?: Draft | null // Back to edit: open this project's dialog as it was
   onResumed?: () => void
 }) {
+  const phone = usePhone()
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' })
   const [openId, setOpenId] = useState<string | null>(null)
   const [editing, setEditing] = useState<ProjectOut | null>(null)
@@ -92,8 +95,10 @@ export function ProjectsPage({
             <span className="eyebrow">Your planner</span>
           )}
           <h1 className="page-title">{open ? open.title : 'Projects'}</h1>
+          {/* Phone layout: the due date and status sit under the title, after the prototype. */}
+          {open && phone && <DueLine project={open} timezone={timezone} />}
         </div>
-        {open && (
+        {open && !phone && (
           <button
             type="button"
             className="secondary-button"
@@ -148,8 +153,19 @@ export function ProjectsPage({
         {open && (
           <>
             <div className="project-card static">
-              <ProjectSummary project={open} timezone={timezone} />
+              <ProjectSummary project={open} timezone={timezone} head={!phone} />
             </div>
+            {phone && (
+              <button
+                type="button"
+                className="secondary-button edit-project-wide"
+                disabled={waiting}
+                title={waiting ? WAITING : undefined}
+                onClick={() => setEditing(open)}
+              >
+                Edit project
+              </button>
+            )}
             <section aria-labelledby="subtasks-label">
               <h2 id="subtasks-label" className="section-label">
                 Subtasks{open.in_order ? ' · in order' : ''}
@@ -177,6 +193,7 @@ export function ProjectsPage({
                           <span className="row-title">{subtask.title}</span>
                           <span className={line.attention ? 'row-sub row-reason' : 'row-sub'}>{line.text}</span>
                         </div>
+                        {subtask.locked && !subtask.done && <PlacedByYou />}
                         <span className="subtask-minutes">
                           {subtask.done_min > 0 && !subtask.done
                             ? `${estimateLabel(subtask.done_min)} of ${estimateLabel(subtask.estimate_min)}`
@@ -217,18 +234,32 @@ export function ProjectsPage({
 
 const PILL: Record<ProjectStatus, string> = { done: 'status-pill done', atRisk: 'status-pill at-risk', onTrack: 'status-pill' }
 
-function ProjectSummary({ project, timezone }: { project: ProjectOut; timezone: string }) {
+/** A project's due date and status pill, under its title on a phone. */
+function DueLine({ project, timezone }: { project: ProjectOut; timezone: string }) {
+  const status = projectStatus(project)
+  return (
+    <span className="project-due-line">
+      <span>{dueLine(project, timezone)}</span>
+      <span className={PILL[status]}>{STATUS_LABELS[status]}</span>
+    </span>
+  )
+}
+
+/** A project's card: its title, due date and status (`head`, left out where the page title shows them), then its bar. */
+function ProjectSummary({ project, timezone, head = true }: { project: ProjectOut; timezone: string; head?: boolean }) {
   const status = projectStatus(project)
   const { label, minutes } = progressLines(project)
   return (
     <>
-      <span className="project-head">
-        <span className="row-text">
-          <span className="row-title">{project.title}</span>
-          <span className="row-sub">{dueLine(project, timezone)}</span>
+      {head && (
+        <span className="project-head">
+          <span className="row-text">
+            <span className="row-title">{project.title}</span>
+            <span className="row-sub">{dueLine(project, timezone)}</span>
+          </span>
+          <span className={PILL[status]}>{STATUS_LABELS[status]}</span>
         </span>
-        <span className={PILL[status]}>{STATUS_LABELS[status]}</span>
-      </span>
+      )}
       <span className="project-progress">
         <span className="progress-label-row">
           <span className="project-progress-label">{label}</span>

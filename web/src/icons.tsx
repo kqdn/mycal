@@ -69,6 +69,15 @@ export function LockIcon() {
   )
 }
 
+/** The lock on a session placed by hand (Today, a project's subtasks): the planner won't move it. */
+export function PlacedByYou() {
+  return (
+    <span className="placed-lock" role="img" aria-label="Placed by you" title="Placed by you: the planner won't move it">
+      <LockIcon />
+    </span>
+  )
+}
+
 export function SlidersIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">

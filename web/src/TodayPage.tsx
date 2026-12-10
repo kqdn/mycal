@@ -3,6 +3,7 @@ import { answerCheckIn, loadWeek, peekWeek, WeekError, type Block, type CheckIn,
 import { CheckInBanner } from './CheckInBanner'
 import { CheckInDialog } from './CheckInDialog'
 import { canCheckIn, targetFromBlock, type CheckInTarget } from './checkIn'
+import { PlacedByYou } from './icons'
 import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, todayIn, type RowState } from './today'
 import { mondayOf, time12, today, toLocal, type DateString } from './time'
 
@@ -244,6 +245,8 @@ function TodayRow({
           <span className="today-title">{block.title}</span>
           <span className="today-sub">{rowSub(block)}</span>
         </div>
+        {/* Moved by hand: the planner leaves it where it is (Unlock on the Week page hands it back). */}
+        {block.locked && kind === 'placed' && <PlacedByYou />}
         {state === 'open' || state === 'notYet' ? (
           <button
             type="button"

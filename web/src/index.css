@@ -2244,6 +2244,18 @@ button.project-card:hover {
   flex-shrink: 0;
 }
 
+/* A session placed by hand (Today, a project's subtasks): a muted lock before the circle or the hours. */
+.placed-lock {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+/* On Today the lock sits beside the circle, not halfway along the card. */
+.today-block .placed-lock {
+  margin-left: auto;
+}
+
 /* The subtask list in the project dialog */
 
 .subtask-editor {
@@ -2390,6 +2402,44 @@ button.project-card:hover {
     overscroll-behavior-y: contain;
     scroll-snap-align: start;
     scroll-snap-stop: always;
+  }
+
+  /* A project's page (after the prototype's phone Project screen): the due date and status under the title,
+     a full-width Edit project under the bar card, and each subtask its own card, like Today's. */
+  .project-due-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 6px;
+    color: var(--text-muted);
+    font-size: 15px;
+  }
+
+  .edit-project-wide {
+    width: 100%;
+  }
+
+  .subtask-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    background: none;
+    border: none;
+  }
+
+  .subtask-list .subtask-row {
+    min-height: 64px;
+    padding: 8px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-input);
+  }
+
+  .subtask-list .subtask-row.done {
+    background: var(--block-done-bg);
+    border-color: var(--block-done-border);
   }
 
   /* The notifications spike's banner sits over the pager's top. */
