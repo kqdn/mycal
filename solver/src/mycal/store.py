@@ -38,11 +38,13 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from mycal.model import (
     Block,
@@ -176,8 +178,44 @@ MIGRATIONS = [
     """
     ALTER TABLE items ADD COLUMN keep_length INTEGER NOT NULL DEFAULT 0;
     """,
+    # 10: state the API used to keep in its process (Milestone 11b): the data
+    # version, the one-time notice and the waiting proposal. Triggers bump the
+    # version on every write to a user table, so it can't be forgotten.
+    """
+    CREATE TABLE state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        data_version INTEGER NOT NULL,
+        notice TEXT
+    );
+    INSERT INTO state (id, data_version) VALUES (1, 0);
+    CREATE TABLE proposal (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        summary TEXT NOT NULL,
+        left_over TEXT NOT NULL,
+        weeks TEXT NOT NULL,
+        blocks_before TEXT NOT NULL,
+        snapshot TEXT NOT NULL,
+        base_version INTEGER NOT NULL
+    );
+    """
+    + "".join(
+        f"CREATE TRIGGER {table}_{event.lower()}_bumps AFTER {event} ON {table} "
+        "BEGIN UPDATE state SET data_version = data_version + 1; END;\n"
+        for table in (
+            "settings", "series", "items", "item_deps", "blocks",
+            "work_frames", "constraints", "planned_weeks", "shortfall_acks",
+        )
+        for event in ("INSERT", "UPDATE", "DELETE")
+    ),
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
+
+# Every table that holds a user's data: what a proposal's snapshot holds and
+# Accept replaces. Parents before the tables that point to them.
+USER_TABLES = (
+    "settings", "series", "items", "item_deps", "blocks",
+    "work_frames", "constraints", "planned_weeks", "shortfall_acks",
+)
 
 DB_ENV = "MYCAL_DB"
 
@@ -855,6 +893,134 @@ def list_constraints(conn: sqlite3.Connection) -> list[Constraint]:
 
 def delete_constraint(conn: sqlite3.Connection, constraint_id: UUID) -> None:
     conn.execute("DELETE FROM constraints WHERE id = ?", (str(constraint_id),))
+
+
+# Trials, the data version and the waiting proposal (Milestone 11b)
+
+
+class Trial:
+    """A savepoint that is rolled back when its block ends, unless keep() was called."""
+
+    def __init__(self) -> None:
+        self.kept = False
+
+    def keep(self) -> None:
+        self.kept = True
+
+
+@contextmanager
+def trial(conn: sqlite3.Connection) -> Iterator[Trial]:
+    """Try changes inside the caller's transaction, then undo them unless kept (always undone on an error).
+
+    Savepoints nest, so a trial can open inside another. Nothing is committed either way.
+    """
+    name = f"trial_{uuid4().hex}"
+    conn.execute(f"SAVEPOINT {name}")
+    attempt = Trial()
+    try:
+        yield attempt
+    except BaseException:
+        conn.execute(f"ROLLBACK TO {name}")
+        conn.execute(f"RELEASE {name}")
+        raise
+    if not attempt.kept:
+        conn.execute(f"ROLLBACK TO {name}")
+    conn.execute(f"RELEASE {name}")
+
+
+def data_version(conn: sqlite3.Connection) -> int:
+    """A number that goes up with every write to a user table (triggers bump it), so a proposal knows if it's stale."""
+    return conn.execute("SELECT data_version FROM state").fetchone()[0]
+
+
+def snapshot(conn: sqlite3.Connection) -> str:
+    """Every user table's rows as JSON, rowids included (lists come back in the order rows were added)."""
+    tables: dict[str, dict[str, Any]] = {}
+    for table in USER_TABLES:
+        cursor = conn.execute(f'SELECT rowid AS "rowid", * FROM {table} ORDER BY rowid')
+        tables[table] = {
+            "columns": [column[0] for column in cursor.description],
+            "rows": [list(row) for row in cursor],
+        }
+    return json.dumps(tables)
+
+
+def restore(conn: sqlite3.Connection, saved: str) -> None:
+    """Replace every user table's rows with a snapshot's. Foreign keys are checked when the transaction commits."""
+    tables = json.loads(saved)
+    conn.execute("PRAGMA defer_foreign_keys = ON")  # rows go back in table order, not dependency order
+    for table in reversed(USER_TABLES):
+        conn.execute(f"DELETE FROM {table}")
+    for table in USER_TABLES:
+        columns = tables[table]["columns"]
+        names = ", ".join(f'"{column}"' for column in columns)
+        marks = ", ".join("?" for _ in columns)
+        conn.executemany(f"INSERT INTO {table} ({names}) VALUES ({marks})", tables[table]["rows"])
+    conn.execute("PRAGMA defer_foreign_keys = OFF")  # the rest of the transaction checks right away again
+
+
+@dataclass(slots=True)
+class StoredProposal:
+    """A change worked out and held until Accept or Discard (Milestone 8), kept in the database."""
+
+    summary: str
+    left_over: list[tuple[UUID, int]]  # items with more work left over than before, and how many minutes
+    weeks: list[date]  # the weeks the change re-planned
+    blocks_before: list[tuple[UUID, datetime, datetime]]  # every block before the change: id, start, end
+    snapshot: str  # the user tables after the change (see snapshot())
+    base_version: int  # the data version it was made from; Accept refuses it once that moved on
+
+
+def save_proposal(conn: sqlite3.Connection, proposal: StoredProposal) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO proposal (id, summary, left_over, weeks, blocks_before, snapshot, base_version)
+        VALUES (1, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            proposal.summary,
+            dump_json([[item_id, minutes] for item_id, minutes in proposal.left_over]),
+            dump_json(proposal.weeks),
+            dump_json([list(block) for block in proposal.blocks_before]),
+            proposal.snapshot,
+            proposal.base_version,
+        ),
+    )
+
+
+def load_proposal(conn: sqlite3.Connection) -> StoredProposal | None:
+    row = conn.execute("SELECT * FROM proposal").fetchone()
+    if row is None:
+        return None
+    return StoredProposal(
+        summary=row["summary"],
+        left_over=[(item_id, minutes) for item_id, minutes in load_json(row["left_over"])],
+        weeks=load_json(row["weeks"]),
+        blocks_before=[(block_id, start, end) for block_id, start, end in load_json(row["blocks_before"])],
+        snapshot=row["snapshot"],
+        base_version=row["base_version"],
+    )
+
+
+def proposal_waiting(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM proposal").fetchone() is not None
+
+
+def drop_proposal(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM proposal")
+
+
+def set_notice(conn: sqlite3.Connection, notice: str | None) -> None:
+    """The one-time note for the next week response (say, why a proposal was dropped)."""
+    conn.execute("UPDATE state SET notice = ?", (notice,))
+
+
+def take_notice(conn: sqlite3.Connection) -> str | None:
+    """The one-time note, cleared as it's read."""
+    notice = conn.execute("SELECT notice FROM state").fetchone()[0]
+    if notice is not None:
+        set_notice(conn, None)
+    return notice
 
 
 # JSON with tagged values

@@ -466,3 +466,111 @@ def test_a_series_saved_before_keep_length_loads_with_it_off(conn: sqlite3.Conne
     del template["keep_length"]
     conn.execute("UPDATE series SET template = ?", (store.dump_json(template),))
     assert store.get_series(conn, series.id) == series
+
+
+# Trials, the data version and the waiting proposal (Milestone 11b)
+
+
+def test_a_trial_is_undone_unless_kept(conn: sqlite3.Connection) -> None:
+    with store.trial(conn):
+        store.put_item(conn, item("Tried"))
+        assert [i.title for i in store.list_items(conn)] == ["Tried"]
+    assert store.list_items(conn) == []
+
+    with store.trial(conn) as attempt:
+        store.put_item(conn, item("Kept"))
+        attempt.keep()
+    assert [i.title for i in store.list_items(conn)] == ["Kept"]
+
+
+def test_a_trial_is_undone_on_an_error_and_nests(conn: sqlite3.Connection) -> None:
+    with pytest.raises(ValueError), store.trial(conn) as outer:
+        store.put_item(conn, item("Outer"))
+        with store.trial(conn):
+            store.put_item(conn, item("Inner"))  # undone when the inner trial ends
+        assert [i.title for i in store.list_items(conn)] == ["Outer"]
+        outer.keep()
+        raise ValueError("an error undoes even a kept trial")
+    assert store.list_items(conn) == []
+
+
+def test_every_write_to_a_user_table_bumps_the_data_version(conn: sqlite3.Connection) -> None:
+    start = store.data_version(conn)
+    saved = item("Essay")
+    store.put_item(conn, saved)
+    after_put = store.data_version(conn)
+    assert after_put > start
+    store.save_plan(conn, [], [], {date(2026, 11, 16): True}, MON_9AM)
+    assert store.data_version(conn) > after_put
+    before_trial = store.data_version(conn)
+    with store.trial(conn):
+        store.delete_item(conn, saved.id)
+    assert store.data_version(conn) == before_trial  # undone with the change
+
+    store.set_notice(conn, "A note")
+    store.drop_proposal(conn)
+    assert store.data_version(conn) == before_trial  # the API's own state isn't user data
+
+
+def test_a_snapshot_restores_every_user_table_in_order(conn: sqlite3.Connection) -> None:
+    store.save_settings(conn, SolverSettings(LA))
+    store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(17), LA))
+    parent, child = item("Project"), item("Subtask")
+    child.parent_id = parent.id
+    store.put_item(conn, parent)
+    store.put_item(conn, child)
+    later = item("Later", depends_on=[child.id])
+    store.put_item(conn, later)
+    block = Block(child.id, MON_9AM, MON_9AM + timedelta(hours=1))
+    store.save_plan(conn, [], [block], {date(2026, 11, 16): True}, MON_9AM)
+    saved = store.snapshot(conn)
+    items_before, blocks_before = store.list_items(conn), store.list_blocks(conn)
+
+    store.delete_item(conn, parent.id)  # takes the subtask and its block with it
+    store.put_item(conn, item("Added after"))
+    store.restore(conn, saved)
+
+    assert store.list_items(conn) == items_before  # same rows, same order
+    assert store.list_blocks(conn) == blocks_before
+    assert store.planned_weeks(conn) == [date(2026, 11, 16)]
+    assert store.load_settings(conn) == SolverSettings(LA)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_proposal_round_trips_and_is_dropped(conn: sqlite3.Connection) -> None:
+    assert store.load_proposal(conn) is None
+    assert not store.proposal_waiting(conn)
+    proposal = store.StoredProposal(
+        summary="Add Essay",
+        left_over=[(uuid4(), 30)],
+        weeks=[date(2026, 11, 16), date(2026, 11, 23)],
+        blocks_before=[(uuid4(), MON_9AM, MON_9AM + timedelta(hours=1))],
+        snapshot=store.snapshot(conn),
+        base_version=store.data_version(conn),
+    )
+    store.save_proposal(conn, proposal)
+    assert store.load_proposal(conn) == proposal
+    assert store.proposal_waiting(conn)
+    store.drop_proposal(conn)
+    assert store.load_proposal(conn) is None
+
+
+def test_the_notice_is_read_once(conn: sqlite3.Connection) -> None:
+    assert store.take_notice(conn) is None
+    store.set_notice(conn, "The proposed change was dropped.")
+    assert store.take_notice(conn) == "The proposed change was dropped."
+    assert store.take_notice(conn) is None
+
+
+def test_proposal_state_survives_a_restart(tmp_path: Path) -> None:
+    path = tmp_path / "mycal.db"
+    conn = store.connect(path)
+    proposal = store.StoredProposal("Add Essay", [], [date(2026, 11, 16)], [], store.snapshot(conn), store.data_version(conn))
+    store.save_proposal(conn, proposal)
+    store.set_notice(conn, "Hello")
+    conn.commit()
+    conn.close()
+
+    reopened = store.connect(path)
+    assert store.load_proposal(reopened) == proposal
+    assert store.take_notice(reopened) == "Hello"
