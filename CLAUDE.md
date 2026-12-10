@@ -76,5 +76,6 @@ These come from the PRD's "get right now" list. If a change would break one, sto
 - Before every commit, run `git status --short` on its own and show me the list. Ask me about any untracked file, and any file you didn't create or change in this session, before it goes into a commit. Then stage only that commit's files, by name. Never use `git add -A` or `git add .`.
 - I use Windows and sometimes a Mac. When I need to run something myself, give commands for the machine this session is running on (it's in the session's environment info): PowerShell on Windows, zsh (the default shell in the macOS Terminal) on a Mac.
 - Commit only when I ask. Never push, force-push or rewrite git history without asking.
+- Read files under ~/.claude (plans, memory, tool results) with the Read tool, not cat or Python.
 - The repo will be public. Keep my email out of project files (pyproject.toml, package.json and the like); my name is fine. Keep my real schedule out too: real week files go in `solver/weeks/` (gitignored), and examples and tests use made-up data.
 - `docs/PRD.md` is the source of truth. If the code and the PRD disagree, or the PRD contradicts itself, ask me instead of guessing. Its decision log is newest first and wins over older sections.
