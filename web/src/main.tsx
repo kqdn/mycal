@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './tokens.css'
 import './index.css'
 import App from './App.tsx'
+import { listenForOpen } from './push'
+
+listenForOpen()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

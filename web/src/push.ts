@@ -19,6 +19,17 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
   return navigator.serviceWorker.register('/sw.js')
 }
 
+/** Go where a tapped notification points: the service worker sends { type: 'open', url } to an already open app. */
+export function listenForOpen(): void {
+  if (!('serviceWorker' in navigator)) return
+  navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+    const data = event.data as { type?: string; url?: string } | null
+    if (data?.type !== 'open' || typeof data.url !== 'string') return
+    const target = new URL(data.url, window.location.origin)
+    if (target.origin === window.location.origin && target.href !== window.location.href) window.location.assign(target.href)
+  })
+}
+
 /** The current push subscription, or null. */
 export async function currentSubscription(): Promise<PushSubscription | null> {
   const registration = await registerServiceWorker()
