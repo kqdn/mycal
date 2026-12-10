@@ -72,8 +72,9 @@ These come from the PRD's "get right now" list. If a change would break one, sto
 
 ## Working in this repo
 
-- Search and read files with the Grep and Read tools, not shell grep/sed/cat.
-- Don't start Bash commands with cd; use absolute paths.
+- Read files with the Read tool. There is no Grep tool here, so search with shell `grep` on absolute paths.
+- Never start Bash commands with cd; use absolute paths (`npm --prefix /Users/kaden/code/mycal/web test`, `uv run --directory /Users/kaden/code/mycal/solver pytest`).
+- Stage files by name. Never `git add -A`, `git add .` or `git add -u`.
 
 ## How to work with me
 

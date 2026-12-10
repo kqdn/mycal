@@ -12,6 +12,7 @@ htmlcov/
 # Node (web/ later)
 node_modules/
 dist/
+web/mobile-*.png
 
 # Local data and secrets
 solver/weeks/
