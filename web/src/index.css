@@ -2245,7 +2245,7 @@ button.project-card:hover {
 
 /* The bottom tab bar (DESIGN.md, Phone layout): only shown in the phone layout below. */
 
-.bottom-bar {
+.phone-dock {
   display: none;
 }
 
@@ -2384,12 +2384,17 @@ button.project-card:hover {
     padding-top: 16px;
   }
 
-  .bottom-bar {
+  /* The new-plan bar (on Week, while a plan waits) and the tab bar, fixed to the bottom together. */
+  .phone-dock {
     position: fixed;
     right: 0;
     bottom: 0;
     left: 0;
     z-index: 20;
+    display: block;
+  }
+
+  .bottom-bar {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     padding: 4px max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(8px, env(safe-area-inset-left));
@@ -2397,9 +2402,102 @@ button.project-card:hover {
     border-top: 1px solid var(--border);
   }
 
-  /* A dialog covers the page; the bar never floats over it or over the keyboard. */
-  html:has(dialog[open]) .bottom-bar {
+  /* A dialog covers the page; the dock never floats over it or over the keyboard. */
+  html:has(dialog[open]) .phone-dock {
     display: none;
+  }
+
+  /* While a new plan waits, its controls and a change stepper live in the dock, so they stay on screen
+     however far the grid scrolls; the title row and the changes card drop their copies. */
+  .title-row .compare-controls,
+  .changes-card .changes-hint,
+  .changes-card .change-tiles {
+    display: none;
+  }
+
+  .proposal-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    background: var(--attention-bg);
+    border-top: 1px solid var(--attention-border);
+  }
+
+  .proposal-step {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .proposal-step-text {
+    flex: 1;
+    min-width: 0;
+    min-height: var(--tap);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 2px 8px;
+    border: 1px solid var(--attention-border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .proposal-step-text[aria-pressed='true'] {
+    border: 2px solid var(--attention-strong);
+    padding: 1px 7px;
+  }
+
+  .proposal-step-count {
+    width: 100%;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .proposal-step-line {
+    width: 100%;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .proposal-step-empty {
+    margin: 0;
+    color: var(--attention-text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .proposal-bar .compare-controls {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr;
+    gap: 8px;
+    margin-left: 0;
+  }
+
+  .proposal-bar .compare-controls > button {
+    justify-content: center;
+    padding: 0 8px;
+  }
+
+  /* Room for the new-plan bar, so the last hours and the legend still scroll into view above it. */
+  html:has(.proposal-bar) .content.week-page {
+    padding-bottom: calc(220px + env(safe-area-inset-bottom));
+  }
+
+  /* The grid ends above the bar, so a change the stepper scrolls to isn't hidden under it. */
+  html:has(.proposal-bar) .week-body {
+    height: max(300px, calc(100dvh - 400px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
   }
 
   .bottom-tab {

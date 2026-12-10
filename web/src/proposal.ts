@@ -106,6 +106,17 @@ export function changeCount(count: number): string {
   return `${count} ${count === 1 ? 'change' : 'changes'} from your current plan`
 }
 
+/**
+ * The phone's new-plan bar steps through the changes with ‹ and ›: the block id of the change before
+ * (`dir` -1) or after (+1) the selected one, or null at either end (no wrapping). With none selected,
+ * › starts at the first change and ‹ at the last.
+ */
+export function stepChange(changes: Pick<Change, 'blockId'>[], selected: string | null, dir: 1 | -1): string | null {
+  const at = changes.findIndex((c) => c.blockId === selected)
+  const next = at < 0 ? (dir === 1 ? 0 : changes.length - 1) : at + dir
+  return changes[next]?.blockId ?? null
+}
+
 /** The changes card's title: the count, or which weeks nothing moves in. */
 export function changesTitle(count: number, proposal: Proposal): string {
   if (count > 0) return changeCount(count)

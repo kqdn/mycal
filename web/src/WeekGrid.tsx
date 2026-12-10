@@ -4,9 +4,9 @@ import { awaitsCheckIn, blockKind } from './checkIn'
 import { canDrag, dropAt } from './drag'
 import { clickedLength } from './itemForm'
 import type { Arrow } from './proposal'
-import { initialScrollMinute, lanes, minutesToPx, pieces, slotAt, slotHasBegun, textMode, weekDates, type Lane, type Piece } from './layout'
+import { centerScrollTop, initialScrollMinute, lanes, minutesToPx, pieces, slotAt, slotHasBegun, textMode, weekDates, type Lane, type Piece } from './layout'
 import { hourLabel, range12, time12, toLocal, weekdayShort, type DateString } from './time'
-import { usePhone } from './usePhone'
+import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h)
 
@@ -229,7 +229,17 @@ export function WeekGrid({ week, onOpen, onAdd, focus, compare, onMove, moveBloc
     const target =
       scroller.current.querySelector<HTMLElement>(`[data-block-id="${revealing}"]`) ??
       scroller.current.querySelector<HTMLElement>('.other-spot')
-    target?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+    if (!target) return
+    if (!matchesMedia(PHONE_QUERY)) {
+      target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+      return
+    }
+    // Phone layout: scroll the grid alone. scrollIntoView would scroll the page too, and take the
+    // new-plan controls and the changes card off the screen with it.
+    const body = scroller.current
+    const top = target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
+    const head = body.querySelector<HTMLElement>('.week-head')?.offsetHeight ?? 0
+    body.scrollTo({ top: centerScrollTop(top, target.offsetHeight, body.clientHeight, head), behavior: 'smooth' })
   }, [reveal, revealing])
 
   return (

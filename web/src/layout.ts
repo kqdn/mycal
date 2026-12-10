@@ -143,3 +143,13 @@ export function lanes(day: Pick<Piece, 'startMin' | 'endMin'>[]): Lane[] {
   close()
   return result
 }
+
+/**
+ * The grid scroller's scrollTop that centers a block in the part of it below the sticky day header.
+ * `top` is the block's offset from the top of the scroller's content, `viewHeight` the scroller's
+ * visible height and `headHeight` the header's. Never below 0; the browser stops at the bottom itself.
+ */
+export function centerScrollTop(top: number, height: number, viewHeight: number, headHeight: number): number {
+  const below = viewHeight - headHeight // the part of the scroller the grid shows in
+  return Math.max(0, Math.round(top + height / 2 - headHeight - below / 2))
+}

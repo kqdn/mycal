@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Week } from './api'
-import { initialScrollMinute, lanes, minutesToPx, pieces, scrollMinuteFor, slotAt, slotHasBegun, textMode } from './layout'
+import { centerScrollTop, initialScrollMinute, lanes, minutesToPx, pieces, scrollMinuteFor, slotAt, slotHasBegun, textMode } from './layout'
 
 const LA = 'America/Los_Angeles'
 const WEEK = '2026-11-16' // Mon; PST is UTC-8 all week
@@ -70,6 +70,18 @@ function week(blocks: [string, string][], frames: [string, string][] = []): Week
     shortfalls: [],
   }
 }
+
+describe('centerScrollTop', () => {
+  it('centers a block in the grid below the sticky header', () => {
+    // A 400px scroller with a 56px header shows 344px of grid. A 100px block at 1000px (content top)
+    // has its middle at 1050; centered, that sits 172px below the header: 1050 - 56 - 172 = 822.
+    expect(centerScrollTop(1000, 100, 400, 56)).toBe(822)
+  })
+
+  it('never scrolls above the top', () => {
+    expect(centerScrollTop(60, 40, 400, 56)).toBe(0)
+  })
+})
 
 describe('scrollMinuteFor', () => {
   it('scrolls to the earliest of the given blocks, not the whole week', () => {

@@ -18,6 +18,15 @@ export function BackIcon() {
   )
 }
 
+/** A right chevron, the mirror of BackIcon. */
+export function NextIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 6l6 6-6 6" {...stroke} strokeWidth={2} />
+    </svg>
+  )
+}
+
 export function TodayIcon() {
   return (
     <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">

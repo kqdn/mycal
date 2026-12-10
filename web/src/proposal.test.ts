@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Block, Proposal, Week } from './api'
 import {
   changeCount, changedBlocks, changesTitle, checkInProposes, otherSpot, otherWeekLine, otherWeekRows, overlapLines, proposalChanges,
-  shownWeek,
+  shownWeek, stepChange,
 } from './proposal'
 
 const LA = 'America/Los_Angeles'
@@ -18,6 +18,26 @@ function block(id: string, title: string, start: string, end: string): Block {
 
 const GYM = block('g', 'Gym', '2026-11-19T02:00:00Z', '2026-11-19T03:00:00Z') // Wed 6:00 to 7:00pm
 const READ = block('r', 'Read', '2026-11-18T22:00:00Z', '2026-11-19T00:00:00Z') // Wed 2:00 to 4:00pm
+
+describe('stepChange', () => {
+  const changes = [{ blockId: 'a' }, { blockId: 'b' }, { blockId: 'c' }]
+
+  it('starts at the first change going forward and the last going back', () => {
+    expect(stepChange(changes, null, 1)).toBe('a')
+    expect(stepChange(changes, null, -1)).toBe('c')
+  })
+
+  it('moves one change at a time and stops at either end', () => {
+    expect(stepChange(changes, 'a', 1)).toBe('b')
+    expect(stepChange(changes, 'b', -1)).toBe('a')
+    expect(stepChange(changes, 'c', 1)).toBeNull()
+    expect(stepChange(changes, 'a', -1)).toBeNull()
+  })
+
+  it('has nothing to step to without changes', () => {
+    expect(stepChange([], null, 1)).toBeNull()
+  })
+})
 
 describe('proposalChanges', () => {
   it('lists nothing when the proposal keeps every block', () => {

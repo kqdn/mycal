@@ -34,6 +34,7 @@ import { formAt, formFrom, toRequest, type ItemForm } from './itemForm'
 import { ItemPopover, type PopoverTarget, type Scope } from './ItemPopover'
 import { NewItemDialog } from './NewItemDialog'
 import { changedBlocks, otherSpot, proposalChanges, shownWeek } from './proposal'
+import { ProposalBar } from './ProposalBar'
 import { ChangesCard, CompareControls } from './ProposalBanner'
 import { MoveChoice } from './MoveChoice'
 import { formFromSeries, toSeriesRequest } from './repeatForm'
@@ -164,7 +165,20 @@ export default function App() {
   const selected = proposal && selectedChange?.for === proposal.summary ? selectedChange.blockId : null
   const selectChange = (blockId: string) =>
     proposal && setSelectedChange(selected === blockId ? null : { for: proposal.summary, blockId })
+  // Select a change outright (the phone's ‹ and ›), where selectChange lets go of one picked twice.
+  const pickChange = (blockId: string) => proposal && setSelectedChange({ for: proposal.summary, blockId })
   const selectedRow = changes.find((c) => c.blockId === selected) ?? null
+  // The plan toggle, Discard (or Back to edit) and Accept: in the title row on desktop, in the new-plan bar on a phone.
+  const controls = proposal
+    ? {
+        showProposal: !showCurrent,
+        answering,
+        onShow: (showProposal: boolean) => setCurrentFor(showProposal ? null : proposal.summary),
+        onAccept: () => void answerProposal(true),
+        backToEdit: draft !== null,
+        onDiscard: () => void (draft ? backToEdit() : answerProposal(false)),
+      }
+    : null
   const compare: Compare | null = proposal
     ? {
         tags: new Map(
@@ -566,13 +580,28 @@ export default function App() {
           )}
         </div>
       </nav>
-      <BottomBar
-        view={view}
-        hrefFor={(name) => urlFor(name, weekStart)}
-        onShow={show}
-        onNew={newFromBar}
-        newBlocked={waiting ? 'Accept or Discard the proposed change first' : null}
-      />
+      {/* Phone layout: the new-plan bar (on Week, while a plan waits) and the tab bar, fixed to the bottom. */}
+      <div className="phone-dock">
+        {view === 'week' && controls && (
+          <ProposalBar
+            changes={changes}
+            selected={selected}
+            onPick={(blockId) => {
+              pickChange(blockId)
+              setReveal((n) => n + 1)
+            }}
+            onDeselect={() => setSelectedChange(null)}
+            controls={controls}
+          />
+        )}
+        <BottomBar
+          view={view}
+          hrefFor={(name) => urlFor(name, weekStart)}
+          onShow={show}
+          onNew={newFromBar}
+          newBlocked={waiting ? 'Accept or Discard the proposed change first' : null}
+        />
+      </div>
       <PushSpike />
       <ShortcutsHelp />
 
@@ -687,16 +716,7 @@ export default function App() {
               </span>
               <h1 className="page-title">{weekTitle(weekStart)}</h1>
             </div>
-            {proposal && (
-              <CompareControls
-                showProposal={!showCurrent}
-                answering={answering}
-                onShow={(showProposal) => setCurrentFor(showProposal ? null : proposal.summary)}
-                onAccept={() => answerProposal(true)}
-                backToEdit={draft !== null}
-                onDiscard={() => (draft ? backToEdit() : answerProposal(false))}
-              />
-            )}
+            {controls && <CompareControls {...controls} />}
             <div className="week-nav">
               <button
                 type="button"
