@@ -90,6 +90,7 @@ from mycal.planner import (
     Shortfall,
     shortfalls,
     span_for_view,
+    trim_locked,
     week_horizon,
     week_title,
     weeks_of_blocks,
@@ -588,16 +589,23 @@ def update_item(item_id: UUID, request: ItemIn, week: date) -> WeekOut:
             if effective_item(new, [], store.list_work_frames(conn), settings, moment).estimate_min == 0:
                 raise HTTPException(status_code=422, detail=NO_DAY_LEFT)
 
-        # Weeks in play: where its current plan is now, and where the changed item can go.
+        # A lower estimate cuts back locked sessions that now cover more than it, say after "+15 min"
+        # ran into a fixed event (see trim_locked); nothing else shortens a locked session.
+        shortened, trimmed = trim_locked(new, blocks, moment, settings.slot_min)
+
+        # Weeks in play: where its current plan is now, where its trimmed sessions are, and where the
+        # changed item can go.
         open_from = open_from_moment(moment, settings.slot_min)
         current = [b for b in blocks if b.status is BlockStatus.PLANNED and not b.locked and b.start >= open_from]
-        weeks = weeks_of_blocks(current + started, settings.timezone)
+        trimmed_blocks = shortened + [b for b in blocks if b.id in set(trimmed)]
+        weeks = weeks_of_blocks(current + started + trimmed_blocks, settings.timezone)
         if weeks_touched(new, settings.timezone, moment):
             weeks += span_for_item(new, settings.timezone, moment)
         if weeks:
             _put_and_plan(
                 conn, settings, new, min(weeks), max(weeks), moment, EDIT_TIMED_OUT, request.accept_shortfall,
-                propose=f"Change {new.title}" if request.propose else None, drop=[b.id for b in started],
+                propose=f"Change {new.title}" if request.propose else None, drop=[b.id for b in started] + trimmed,
+                put=shortened,
             )
         else:
             store.put_item(conn, new)  # nothing left to place, say a past item's new title
@@ -1674,7 +1682,15 @@ def update_project(project_id: UUID, request: ProjectEditIn, week: date) -> Week
             moved, removed = _edited_subtasks(request.subtasks, moved, project, settings, moment)
         subtasks = projects.chained(project, moved, {s.id for s in removed})
         project = projects.with_order(project, subtasks)
-        history = _with_history(store.list_blocks(conn))
+        all_blocks = store.list_blocks(conn)
+        history = _with_history(all_blocks)
+        # A subtask's lower estimate cuts back its locked sessions that now cover more (see trim_locked).
+        shortened: list[Block] = []
+        trimmed: list[UUID] = []
+        for subtask in subtasks:
+            cut, gone = trim_locked(subtask, all_blocks, moment, settings.slot_min)
+            shortened += cut
+            trimmed += gone
 
         def change(target: sqlite3.Connection) -> None:
             store.put_item(target, project)
@@ -1685,6 +1701,8 @@ def update_project(project_id: UUID, request: ProjectEditIn, week: date) -> Week
                     store.delete_item(target, gone.id)
             for subtask in subtasks:
                 store.put_item(target, subtask)
+            store.delete_blocks(target, trimmed)
+            store.put_blocks(target, shortened)
 
         _change_project_and_plan(
             conn, settings, change, subtasks, current, moment,
@@ -2342,13 +2360,15 @@ def _put_and_plan(
     *,
     propose: str | None = None,
     drop: list[UUID] | None = None,
+    put: list[Block] | None = None,
 ) -> None:
     """Store the item (new or changed) and re-plan [first..last], or raise HTTPException and change nothing.
 
     Kept only if no other item ends up with more work left over and all of the item's work is placed.
     An "N times a week" item it leaves with fewer sessions needs accept_shortfall (else 409).
     With `propose` (its summary), it becomes the waiting proposal instead (see _change_and_plan).
-    `drop` are blocks removed first: a fixed event's started session when its time changes.
+    `drop` are blocks removed first: a fixed event's started session when its time changes, or a
+    locked session trimmed away (trim_locked). `put` are blocks stored as given: trimmed sessions.
     """
     before = _shortfalls(conn, settings, moment)
 
@@ -2361,6 +2381,7 @@ def _put_and_plan(
 
     def change(trial: sqlite3.Connection) -> None:
         store.delete_blocks(trial, drop or [])
+        store.put_blocks(trial, put or [])
         store.put_item(trial, item)
 
     _change_and_plan(

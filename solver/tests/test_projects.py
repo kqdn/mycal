@@ -267,6 +267,41 @@ def test_one_edit_changes_adds_and_removes_subtasks(client: TestClient) -> None:
     assert by_title["Write up"].depends_on == [by_title["Proofread"].id]
 
 
+def test_lowering_a_subtask_after_more_time_takes_the_extra_back(client: TestClient, clock: Clock) -> None:
+    added(client, lab())
+    [design] = blocks_of(client.get(f"/api/weeks/{WEEK}").json(), "Design")  # one 2h session
+    end = when(design["end"]).astimezone(ZONE)
+    event = {"week_start": WEEK, "title": "Seminar", "preset": "exact", "day": end.date().isoformat(),
+             "start_time": end.strftime("%H:%M"), "end_time": end.replace(hour=end.hour + 1).strftime("%H:%M")}
+    assert client.post("/api/items", json=event).status_code == 201
+    [design] = blocks_of(client.get(f"/api/weeks/{WEEK}").json(), "Design")
+    clock.moment = when(design["start"]) + (when(design["end"]) - when(design["start"])) / 2  # halfway through
+    extended = client.post(f"/api/blocks/{design['id']}/extend?week={WEEK}", json={"propose": True})
+    assert extended.status_code == 200, extended.text
+    if extended.json()["proposal"]:
+        assert client.post(f"/api/proposal/accept?week={WEEK}").status_code == 200
+    assert the_project(client)["subtasks"][0]["estimate_min"] == 135  # runs 15 minutes into the seminar
+    project = the_project(client)
+    design_s, build, write = project["subtasks"]
+    edit = {
+        "title": "Lab report", "deadline_date": "2026-11-20", "deadline_time": "17:00:00", "in_order": True,
+        "subtasks": [
+            {"id": design_s["id"], "title": "Design", "estimate_min": 120},
+            {"id": build["id"], "title": "Build", "estimate_min": 180, "max_chunk_min": 90},
+            {"id": write["id"], "title": "Write up", "estimate_min": 60},
+        ],
+        "propose": True,
+    }
+
+    response = client.put(f"/api/projects/{project['id']}?week={WEEK}", json=edit)
+
+    assert response.status_code == 200, response.text
+    shown = response.json()["proposal"] or response.json()
+    trimmed = next(b for b in shown["blocks"] if b["id"] == design["id"])
+    assert (trimmed["end"], trimmed["locked"]) == (design["end"], True)  # back where it ended
+    assert not any(design["id"] in pair for pair in shown["overlaps"])
+
+
 def test_an_edit_lists_only_the_projects_own_subtasks(client: TestClient) -> None:
     added(client, lab())
     project = the_project(client)

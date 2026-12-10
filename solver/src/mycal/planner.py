@@ -400,6 +400,45 @@ def remaining_min(item: Item, blocks: list[Block]) -> int:
     return max(0, item.estimate_min - placed_min(item, blocks))
 
 
+def trim_locked(item: Item, blocks: list[Block], now: datetime, slot_min: int) -> tuple[list[Block], list[UUID]]:
+    """Cut the item's locked sessions back to its estimate: (shortened blocks, ids of blocks to remove).
+
+    The planner keeps a locked session as it is, so when an estimate goes down below what the
+    item's kept sessions cover (say after "+15 min" and then the estimate lowered again), nothing
+    else would shorten it and it could keep running into a fixed event. The extra is taken from
+    locked sessions that are still planned, latest-ending first, from their end: a session that
+    hasn't started can go entirely, a running one can't end before the next slot from now, and
+    done, partly done or missed sessions are never touched. Only for items with an estimate that
+    the planner doesn't recompute (not fixed events or "every one of these days" items).
+    """
+    if item.estimate_min is None or item.flex_preset is FlexPreset.EXACT:
+        return [], []
+    if item.flex_preset is FlexPreset.DAYS and every_day_session(item.preset_params) is not None:
+        return [], []
+    covered = sum(covered_min(b) for b in _kept_of(item, blocks, now, slot_min))
+    extra = covered - planned_up(item.estimate_min, slot_min)
+    if extra <= 0:
+        return [], []
+    open_from = open_from_moment(now, slot_min)
+    locked = [b for b in blocks if b.item_id == item.id and b.status is BlockStatus.PLANNED and b.locked]
+    shortened: list[Block] = []
+    removed: list[UUID] = []
+    for block in sorted(locked, key=lambda b: (b.end, str(b.id)), reverse=True):
+        if extra <= 0:
+            break
+        earliest_end = block.start if block.start >= open_from else max(open_from, block.start + timedelta(minutes=slot_min))
+        room = (block.end - earliest_end) // timedelta(minutes=1)
+        if room <= 0:
+            continue
+        cut = min(room, extra)
+        extra -= cut
+        if block.end - timedelta(minutes=cut) <= block.start:
+            removed.append(block.id)
+        else:
+            shortened.append(replace(block, end=block.end - timedelta(minutes=cut)))
+    return shortened, removed
+
+
 def due_week(item: Item, timezone: str) -> date | None:
     """The week an item's work belongs to at the latest, or None if it has no such week."""
     params = item.preset_params

@@ -245,6 +245,32 @@ def test_more_time_may_run_into_a_fixed_event(client: TestClient, monkeypatch: p
     assert [b["id"], dentist["id"]] in response.json()["overlaps"]
 
 
+def test_lowering_the_estimate_again_takes_the_extra_time_back(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    week = get(client)
+    # A session alone for its item, so the lower estimate can only come out of it.
+    b = next(
+        b for b in week["blocks"]
+        if not b["fixed"] and free_after(week, b) and sum(o["item_id"] == b["item_id"] for o in week["blocks"]) == 1
+    )
+    local_end = ends(b).astimezone(LA)
+    event = {"week_start": WEEK, "title": "Dentist", "preset": "exact", "day": local_end.date().isoformat(),
+             "start_time": local_end.strftime("%H:%M"), "end_time": (local_end + timedelta(minutes=30)).strftime("%H:%M")}
+    assert client.post("/api/items", json=event).status_code == 201
+    running(monkeypatch, b)
+    assert extend(client, b["id"]).status_code == 200  # runs 15 minutes into the dentist
+    form = client.get(f"/api/items/{b['item_id']}").json()
+
+    response = client.put(
+        f"/api/items/{b['item_id']}", params={"week": WEEK}, json=form | {"estimate_min": form["estimate_min"] - 15, "propose": True}
+    )
+
+    assert response.status_code == 200, response.text
+    shown = response.json()["proposal"] or response.json()
+    trimmed = next(o for o in shown["blocks"] if o["id"] == b["id"])
+    assert (ends(trimmed), trimmed["locked"]) == (ends(b), True)  # back where it ended, still placed by hand
+    assert not any(b["id"] in pair for pair in shown["overlaps"])
+
+
 def _block_out(start_hour: int, end_hour: int, status: str = "planned", deleted: bool = False) -> api.BlockOut:
     day = datetime(2026, 11, 18, tzinfo=UTC)
     return api.BlockOut(

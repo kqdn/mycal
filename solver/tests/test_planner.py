@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from mycal import FlexPreset, Item, ItemTemplate, Rule, Series, SolverSettings, WorkFrame, store
+from mycal import Block, BlockStatus, FlexPreset, Item, ItemTemplate, Rule, Series, SolverSettings, WorkFrame, store
 from mycal.planner import (
     MAX_SPAN_WEEKS,
     create_occurrences,
@@ -15,6 +15,7 @@ from mycal.planner import (
     left_over_message,
     left_over_min,
     plan_weeks,
+    trim_locked,
 )
 
 LA = "America/Los_Angeles"
@@ -233,3 +234,54 @@ def test_skipped_dates_and_the_end_date_are_respected() -> None:
     create_occurrences(conn, store.load_settings(conn), W1, W2, NOW)
 
     assert [d for t, d in occurrences(conn) if t == "Lecture"] == [date(2026, 11, 17), date(2026, 11, 24)]
+
+
+# Cutting locked sessions back to a lower estimate (trim_locked)
+
+
+def at(hour: int, minute: int = 0) -> datetime:
+    """Nov 18, 2026 at a local time, as UTC."""
+    return datetime(2026, 11, 18, hour, minute, tzinfo=ZoneInfo(LA)).astimezone(UTC)
+
+
+def report(estimate: int) -> Item:
+    return Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=estimate, deadline=pacific(11, 20, 17))
+
+
+def test_a_lower_estimate_cuts_the_extra_off_a_locked_session() -> None:
+    item = report(120)  # was 2h 15m after "+15 min"
+    session = Block(item.id, at(14), at(16, 15), locked=True)
+
+    shortened, removed = trim_locked(item, [session], NOW, 15)
+
+    assert ([(b.id, b.start, b.end, b.locked) for b in shortened], removed) == ([(session.id, at(14), at(16), True)], [])
+
+
+def test_nothing_is_cut_while_the_estimate_still_covers_the_locked_sessions() -> None:
+    item = report(180)  # a locked 2h 15m and more work for the planner to place
+    assert trim_locked(item, [Block(item.id, at(14), at(16, 15), locked=True)], NOW, 15) == ([], [])
+
+
+def test_the_latest_locked_session_goes_first_and_whole() -> None:
+    item = report(60)
+    early = Block(item.id, at(9), at(10), locked=True)
+    late = Block(item.id, at(14), at(15), locked=True)
+
+    assert trim_locked(item, [late, early], NOW, 15) == ([], [late.id])
+
+
+def test_a_running_session_is_not_cut_back_before_the_next_slot() -> None:
+    item = report(30)
+    session = Block(item.id, at(14), at(16), locked=True)  # 2h, running since 2pm
+
+    shortened, removed = trim_locked(item, [session], at(14, 50), 15)
+
+    assert ([b.end for b in shortened], removed) == ([at(15)], [])  # not before 3pm, the next slot after now
+
+
+def test_finished_and_unlocked_sessions_are_never_cut() -> None:
+    item = report(30)
+    done = Block(item.id, at(9), at(10), status=BlockStatus.DONE, actual_min=60)
+    planned = Block(item.id, at(14), at(15))  # the planner's own: it moves or drops it itself
+
+    assert trim_locked(item, [done, planned], NOW, 15) == ([], [])
