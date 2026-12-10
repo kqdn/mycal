@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 from mycal import store
 from mycal.model import MISSABLE, Block, BlockStatus, FlexPreset, Item, OnMiss
 from mycal.planner import open_from_moment
+from mycal.problem import floor_slot, slot_start
 from mycal.recurrence import occurrence_dates, occurrence_on
 from mycal.settings import SolverSettings
 
@@ -121,7 +122,9 @@ def resolve(
     if not item.checkable:
         raise Refused("This item doesn't take check-ins.")
     if block.start > moment:
-        raise Refused("It hasn't started yet.")
+        if answer is not Answer.YES or not finishable_early(block, item, settings, moment):
+            raise Refused("It hasn't started yet.")
+        return Resolution(done_early(block, settings, moment))
     drop = _undo(conn, block, moment)
     length = _length(block)
     if answer is Answer.YES:
@@ -140,6 +143,33 @@ def resolve(
     missed = length - (done_min if answer is Answer.PARTLY and done_min else 0)
     catch_up = catch_up_item(conn, settings, block, item, missed, moment) if policy is OnMiss.CATCH_UP else None
     return Resolution(new, catch_up, drop)
+
+
+def finishable_early(block: Block, item: Item, settings: SolverSettings, moment: datetime) -> bool:
+    """A work session later today that hasn't started can be marked done early (Milestone 10).
+
+    Not a fixed event: it happens at its own time, so it is answered once it starts.
+    """
+    zone = ZoneInfo(settings.timezone)
+    return (
+        item.flex_preset is not FlexPreset.EXACT
+        and block.status is BlockStatus.PLANNED
+        and block.start.astimezone(zone).date() == moment.astimezone(zone).date()
+    )
+
+
+def done_early(block: Block, settings: SolverSettings, moment: datetime) -> Block:
+    """The session done, moved to end on the last slot boundary at or before now.
+
+    It was done before its planned time, so its planned spot frees up for the
+    rest of the day. It keeps its length, so it counts the same minutes.
+    """
+    end = slot_start(floor_slot(moment, settings.slot_min), settings.slot_min)
+    length = block.end - block.start
+    return replace(
+        block, start=end - length, end=end, status=BlockStatus.DONE,
+        actual_min=_length(block), completed_at=moment, missed_action=None,
+    )
 
 
 def expire_all(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> list[Resolution]:
