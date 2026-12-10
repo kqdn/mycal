@@ -1,6 +1,7 @@
-// Swiping in the phone layout (web/DESIGN.md, "Phone layout"): between Today, Week and Projects, which sit side
-// by side in one strip (Pager.tsx), and back from the check-in screen. What's dragged follows the finger, then
-// slides on with a CSS transition, or back.
+// Swiping in the phone layout (web/DESIGN.md, "Phone layout"). Between Today, Week and Projects the pager
+// (Pager.tsx) is a native horizontal scroller that snaps to pages, so iOS runs the swipe at the screen's full
+// rate; this file only has the page order and `pageAt` for it. Back from the check-in screen is a drag here:
+// the screen follows the finger, then slides off with a CSS transition, or back.
 
 import { useEffect, useRef } from 'react'
 import type { View } from './shortcuts'
@@ -12,6 +13,12 @@ export type PagerView = (typeof SWIPE_ORDER)[number]
 
 export const isPagerView = (view: View): view is PagerView => (SWIPE_ORDER as readonly View[]).includes(view)
 
+/** The page a scroller of `count` pages, each `width` wide, is nearest to at `scrollLeft`. */
+export function pageAt(scrollLeft: number, width: number, count: number): number {
+  if (width <= 0 || count <= 0) return 0
+  return Math.min(count - 1, Math.max(0, Math.round(scrollLeft / width)))
+}
+
 /** A touch has to move this far before it's a sideways drag or a scroll. */
 export const LOCK_PX = 10
 
@@ -22,18 +29,12 @@ export const SWIPE_MIN_PX = 60
 export const FLICK_SPEED = 0.5
 export const COMMIT_SHARE = 0.3
 
-/** How the strip beyond the first or last page resists: it moves a third as far as the finger. */
+/** How a drag resists where it can't go: it moves a third as far as the finger. */
 export const EDGE_RESISTANCE = 1 / 3
 
-/** The slide after letting go (index.css uses the same): quick to start from the finger, gentle to stop. */
+/** The slide after letting go: quick to start from the finger, gentle to stop. */
 export const SLIDE_MS = 300
 export const SLIDE_EASING = 'cubic-bezier(0.22, 0.61, 0.36, 1)'
-
-/** The page a swipe goes to from `view`: leftward (dx < 0) the next, rightward the one before, or null at an end. */
-export function swipeNeighbor(view: View, dx: number): View | null {
-  if (!isPagerView(view) || dx === 0) return null
-  return SWIPE_ORDER[SWIPE_ORDER.indexOf(view) + (dx < 0 ? 1 : -1)] ?? null
-}
 
 /**
  * What a touch that moved (dx, dy) is: a sideways drag (clearly more sideways than up or down), a vertical
@@ -159,36 +160,6 @@ function useSwipeDrag(options: DragOptions): void {
       root.removeEventListener('touchcancel', onEnd)
     }
   }, [])
-}
-
-/**
- * Swipe the pager's strip (Pager.tsx) between pages: it follows the finger with the next page attached at its
- * edge, then slides to that page or back. `track` is the strip; the page index's transform is its own style.
- */
-export function useSwipePager(track: { current: HTMLElement | null }, view: View, show: (view: View) => void): void {
-  const latest = useRef({ view, show })
-  useEffect(() => {
-    latest.current = { view, show }
-  })
-  const at = () => SWIPE_ORDER.indexOf(latest.current.view as PagerView)
-  const place = (index: number, offset: number, animate: boolean) => {
-    const el = track.current
-    if (!el) return
-    moveTo(el, `translateX(calc(${-index * 100}% + ${offset}px))`, animate && !reducedMotion() ? '' : 'none')
-  }
-
-  useSwipeDrag({
-    root: () => track.current,
-    accepts: () => !document.querySelector('dialog[open], :popover-open'),
-    canGo: (dx) => swipeNeighbor(latest.current.view, dx) !== null,
-    onDrag: (offset) => place(at(), offset, false),
-    onRelease: (goes, dx) => {
-      const next = goes ? swipeNeighbor(latest.current.view, dx) : null
-      // Slide from where the finger let go to the page (the transition in index.css), then switch to it.
-      place(next ? SWIPE_ORDER.indexOf(next as PagerView) : at(), 0, true)
-      if (next) latest.current.show(next)
-    },
-  })
 }
 
 /**

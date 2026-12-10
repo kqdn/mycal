@@ -26,7 +26,7 @@ import { SlidersIcon } from './icons'
 import { newAction } from './nav'
 import { isPagerView } from './swipe'
 import { Pager } from './Pager'
-import { usePhone } from './usePhone'
+import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
 import { PushSpike } from './PushSpike'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
@@ -69,6 +69,16 @@ function viewFromUrl(): View {
 
 function urlFor(view: View, weekStart: DateString): string {
   return view === 'week' ? `?week=${weekStart}` : `?view=${view}&week=${weekStart}`
+}
+
+/**
+ * Put a page or week in the address. On desktop it's a new history entry, for Back and Forward. In the phone
+ * layout it replaces the current one: with history to go back to, iOS turns a swipe from the screen's left
+ * edge into Back, with its own page animation, over the pager's swipe (web/DESIGN.md, "Phone layout").
+ */
+function setUrl(url: string): void {
+  if (matchesMedia(PHONE_QUERY)) window.history.replaceState(null, '', url)
+  else window.history.pushState(null, '', url)
 }
 
 export default function App() {
@@ -428,7 +438,7 @@ export default function App() {
 
   function goTo(next: DateString) {
     if (next === weekStart) return
-    window.history.pushState(null, '', urlFor('week', next))
+    setUrl(urlFor('week', next))
     setWeekStart(next)
   }
 
@@ -509,7 +519,7 @@ export default function App() {
   function show(next: View) {
     if (next === view) return
     setOpen(null)
-    window.history.pushState(null, '', urlFor(next, weekStart))
+    setUrl(urlFor(next, weekStart))
     setView(next)
   }
 

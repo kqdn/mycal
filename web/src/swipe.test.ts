@@ -1,22 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { dragOffset, lockDirection, releaseGoes, swipeNeighbor } from './swipe'
+import { dragOffset, isPagerView, lockDirection, pageAt, releaseGoes } from './swipe'
 
-describe('swipeNeighbor', () => {
-  it('goes to the next page on a leftward swipe and back on a rightward one', () => {
-    expect(swipeNeighbor('today', -80)).toBe('week')
-    expect(swipeNeighbor('week', -80)).toBe('projects')
-    expect(swipeNeighbor('week', 80)).toBe('today')
-    expect(swipeNeighbor('projects', 80)).toBe('week')
+describe('pageAt', () => {
+  it('finds the page the strip is nearest to', () => {
+    expect(pageAt(0, 390, 3)).toBe(0)
+    expect(pageAt(390, 390, 3)).toBe(1)
+    expect(pageAt(600, 390, 3)).toBe(2)
+    expect(pageAt(500, 390, 3)).toBe(1)
   })
 
-  it("doesn't wrap around at either end", () => {
-    expect(swipeNeighbor('today', 80)).toBeNull()
-    expect(swipeNeighbor('projects', -80)).toBeNull()
+  it('stays within the pages, also while iOS bounces past an end', () => {
+    expect(pageAt(-40, 390, 3)).toBe(0)
+    expect(pageAt(900, 390, 3)).toBe(2)
+    expect(pageAt(100, 0, 3)).toBe(0)
   })
+})
 
-  it('leaves Frames and rules out of the order', () => {
-    expect(swipeNeighbor('rules', -80)).toBeNull()
-    expect(swipeNeighbor('rules', 80)).toBeNull()
+describe('isPagerView', () => {
+  it('leaves Frames and rules out of the pager', () => {
+    expect(isPagerView('today')).toBe(true)
+    expect(isPagerView('projects')).toBe(true)
+    expect(isPagerView('rules')).toBe(false)
   })
 })
 

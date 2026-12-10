@@ -2355,20 +2355,30 @@ button.project-card:hover {
     margin: -2px 0;
   }
 
-  /* The pager (Pager.tsx): Today, Week and Projects side by side, one screen each. The strip moves with the
-     finger and slides to the page shown (SLIDE_MS and SLIDE_EASING in swipe.ts); each page scrolls up and
-     down on its own. */
+  /* The pager (Pager.tsx): Today, Week and Projects side by side, one screen each, in a native horizontal
+     scroller that snaps to each page, so iOS runs the swipe at the screen's full rate. `scroll-snap-stop`
+     keeps a hard flick from skipping a page. Each page scrolls up and down on its own. */
   .pager {
     position: fixed;
     inset: 0;
-    overflow: hidden;
+    display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
   }
 
-  .pager-track {
-    display: flex;
-    height: 100%;
-    transition: transform 300ms cubic-bezier(0.22, 0.61, 0.36, 1);
-    will-change: transform;
+  .pager::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* A block being dragged on Week keeps the strip still, and so does an open dialog or popover: they sit
+     inside a page, so a sideways swipe on one (the check-in's swipe back) would otherwise scroll the strip. */
+  .pager:has(.block.dragged),
+  .pager:has(dialog[open]),
+  .pager:has(:popover-open) {
+    overflow-x: hidden;
   }
 
   .pager-slot {
@@ -2377,13 +2387,9 @@ button.project-card:hover {
     height: 100%;
     overflow-x: hidden;
     overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .pager-track {
-      transition: none;
-    }
+    overscroll-behavior-y: contain;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
   }
 
   /* The notifications spike's banner sits over the pager's top. */
@@ -2392,8 +2398,8 @@ button.project-card:hover {
     z-index: 21;
   }
 
-  /* Sideways moves are the app's to use for swiping (swipe.ts); the browser keeps vertical scrolling and zoom. */
-  .pager-track,
+  /* Sideways moves on the check-in screen are the app's (swipe.ts, swipe back); the browser keeps vertical
+     scrolling and zoom. */
   .item-dialog.check-in-dialog {
     touch-action: pan-y pinch-zoom;
   }
