@@ -2398,33 +2398,54 @@ button.project-card:hover {
     z-index: 21;
   }
 
-  /* Sideways moves on the check-in screen are the app's (swipe.ts, swipe back); the browser keeps vertical
-     scrolling and zoom. */
-  .item-dialog.check-in-dialog {
-    touch-action: pan-y pinch-zoom;
-  }
-
   /* Swiping the check-in screen away shows the page under it as it is, not dimmed. */
   .item-dialog.check-in-dialog::backdrop {
     background: transparent;
   }
 
-  /* Check-in: a full screen with answer cards (after the prototype's phone Check-in screen). */
+  /* Check-in: a full screen with answer cards (after the prototype's phone Check-in screen). The dialog is
+     a see-through native horizontal scroller: a gap, the screen, a gap, snapping to each. A swipe either way
+     scrolls the screen off (CheckInDialog closes it once a gap is reached), at the screen's full rate. */
   .item-dialog.check-in-dialog {
+    display: flex;
     width: 100%;
     max-width: none;
     height: 100dvh;
     max-height: none;
     margin: 0;
     border-radius: 0;
+    background: transparent;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .item-dialog.check-in-dialog::-webkit-scrollbar {
+    display: none;
+  }
+
+  .item-dialog.check-in-dialog.holding {
+    overflow-x: hidden;
+  }
+
+  .check-in-gap,
+  .item-dialog .check-in-screen {
+    flex: 0 0 100%;
+    min-width: 0;
+    height: 100%;
+    max-height: none;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
   }
 
   .item-dialog .check-in-screen {
-    height: 100%;
-    max-height: none;
+    background: var(--bg);
   }
 
   .check-in-screen .dialog-body {
+    overscroll-behavior: auto contain; /* sideways swipes pass on to the dialog's scroller, to swipe it away */
     padding: calc(16px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
       calc(24px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   }

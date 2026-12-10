@@ -24,7 +24,6 @@ import type { CatchUpDraft } from './draft'
 import { FieldError } from './fields'
 import { BackIcon } from './icons'
 import { DurationPicker } from './TimePicker'
-import { useSwipeBack } from './swipe'
 import { usePhone } from './usePhone'
 import { whenLine } from './itemDetails'
 import { formFrom, missHint, type DayContext, type ItemRequest } from './itemForm'
@@ -111,6 +110,21 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
     element?.querySelector<HTMLElement>('[role="radio"]')?.focus()
   }, [])
 
+  // The phone's full screen sits between two see-through gaps in a native horizontal scroller, so a swipe
+  // either way scrolls it off (run by iOS at the screen's full rate), showing the page under it. It starts
+  // on the screen; reaching a gap closes it, like the back link.
+  useLayoutEffect(() => {
+    const element = dialog.current
+    if (!phone || !element) return
+    element.scrollTo({ left: element.clientWidth, behavior: 'instant' })
+    const onScroll = () => {
+      const width = element.clientWidth
+      if (width > 0 && (element.scrollLeft <= 1 || element.scrollLeft >= 2 * width - 1)) element.close()
+    }
+    element.addEventListener('scroll', onScroll, { passive: true })
+    return () => element.removeEventListener('scroll', onScroll)
+  }, [phone])
+
   useEffect(() => {
     if ((serverError || question) && body.current) body.current.scrollTop = 0
   }, [serverError, question])
@@ -155,8 +169,6 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
   const tile = preview === null ? null : missTile(preview, slotMin)
   const grace = graceLine(target, timezone, openedAt)
   const close = () => dialog.current?.close()
-  // The phone's full screen goes back with a sideways swipe too, like its back link.
-  useSwipeBack(dialog, phone && !saving && !editingCatchUp, close)
 
   // The fields after the answer. Desktop shows them under the answers; the phone, inside the picked card.
   const doneField = form.answer === 'partly' && (
@@ -225,11 +237,13 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
   return (
     <dialog
       ref={dialog}
-      className="item-dialog check-in-dialog"
+      // While saving, or with the catch-up item's dialog on top, the screen doesn't swipe away.
+      className={phone && (saving || editingCatchUp) ? 'item-dialog check-in-dialog holding' : 'item-dialog check-in-dialog'}
       aria-labelledby="check-in-title"
       onClose={onClose}
       onCancel={(event) => saving && event.preventDefault()}
     >
+      {phone && <div className="check-in-gap" aria-hidden="true" />}
       {phone ? (
         <form onSubmit={submit} className="check-in-screen">
           <div className="dialog-body" ref={body}>
@@ -342,6 +356,7 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
         </div>
       </form>
       )}
+      {phone && <div className="check-in-gap" aria-hidden="true" />}
 
       {editingCatchUp && catchUp && (
         <NewItemDialog
