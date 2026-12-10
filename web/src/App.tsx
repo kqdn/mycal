@@ -21,6 +21,7 @@ import {
   type Week,
 } from './api'
 import { CheckInBanner } from './CheckInBanner'
+import { PushSpike } from './PushSpike'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
 import { pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
@@ -547,6 +548,7 @@ export default function App() {
           )}
         </div>
       </nav>
+      <PushSpike />
       <ShortcutsHelp />
 
       {view === 'rules' && (

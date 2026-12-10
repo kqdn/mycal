@@ -35,6 +35,7 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 - Week API on http://127.0.0.1:8000 (serves weeks from the database, reloads on code changes): `uv run mycal-api`. Import a week file first. Another database, in PowerShell: `$env:MYCAL_DB = "<file>"; uv run mycal-api`; on a Mac: `MYCAL_DB=<file> uv run mycal-api`
 - Import a week file into the database (`data/mycal.db`, gitignored; another file: `--db` or `MYCAL_DB`): `uv run mycal-import weeks/<week-start>.toml`. Each new file adds to the database; to import a changed file again, add `--replace`, which replaces only that file's items, series and constraints (things added in the app stay). A series already stored under the same title (from another file or the app) is kept, not added again. Only the first import into an empty database sets the timezone, slot size and work frames; later imports keep the ones already there (edit them in the app)
 - A week is planned the first time it's viewed and the plan is stored. Importing a file clears every week's plan, so weeks re-plan when next viewed
+- Test push (Milestone 11 step a). VAPID keys, once: `uv run python scripts/send_push.py init --subject mailto:<email>` (keys and subject stay in `data/`, gitignored). Public key for `web/.env.local`: `uv run python scripts/send_push.py public-key`. Send: `uv run python scripts/send_push.py send <subscription.json>` (the JSON the installed app shows after Enable notifications; `-` reads stdin)
 
 **Web** (`web/`)
 
@@ -43,6 +44,7 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 - Run tests: `npm test`
 - Type-check and build: `npm run build`
 - Lint: `npm run lint`
+- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY`, see `web/.env.example`; log in once with `npx wrangler login`): `npm run build`, then `npx wrangler pages deploy dist --project-name mycal`
 - Add a package (after I approve): `npm install <package>`; dev-only: `npm install --save-dev <package>`
 
 ## Rules that must not break
