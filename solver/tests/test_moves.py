@@ -34,9 +34,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def client(db: Path) -> Iterator[TestClient]:
-    api._drop_proposal()  # the proposal lives in the module, so no test sees another's
-    yield TestClient(app=api.app)
-    api._drop_proposal()
+    yield TestClient(app=api.app)  # the proposal lives in each test's own database
 
 
 def at(day: int, hour: int, minute: int = 0) -> str:

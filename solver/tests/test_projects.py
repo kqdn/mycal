@@ -43,11 +43,7 @@ def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 @pytest.fixture
 def client(clock: Clock) -> Iterator[TestClient]:
-    api._drop_proposal()  # the proposal lives in the module, so no test sees another's
-    api._notice = None
-    yield TestClient(app=api.app)
-    api._drop_proposal()
-    api._notice = None
+    yield TestClient(app=api.app)  # the proposal lives in each test's own database
 
 
 def lab(**changes: object) -> dict:

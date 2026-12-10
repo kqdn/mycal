@@ -33,11 +33,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def client(db: Path) -> Iterator[TestClient]:
-    api._drop_proposal()  # the proposal lives in the module, so no test sees another's
-    api._notice = None
-    yield TestClient(app=api.app)
-    api._drop_proposal()
-    api._notice = None
+    yield TestClient(app=api.app)  # the proposal lives in each test's own database
 
 
 def titles(blocks: list[dict]) -> set[str]:
@@ -95,6 +91,49 @@ def test_other_changes_wait_until_the_proposal_is_answered(client: TestClient) -
     assert client.delete(f"/api/items/{some_item}", params={"week": WEEK}).status_code == 409
     client.post("/api/proposal/discard", params={"week": WEEK})
     assert client.post("/api/items", json=other).status_code == 201
+
+
+def test_a_proposal_survives_an_api_restart(client: TestClient, db: Path) -> None:
+    """It lives in the database (Milestone 11b), not in the API's process."""
+    propose_essay(client)
+    assert store.load_proposal(store.connect(db, autocommit=True)) is not None
+
+    restarted = TestClient(app=api.app)  # a new client, and every request opens the database afresh
+    assert get(restarted)["proposal"]["summary"] == "Add Essay"
+    assert restarted.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    assert "Essay" in stored_titles(db)
+
+
+def test_accept_refuses_a_proposal_made_before_a_saved_change(client: TestClient, db: Path) -> None:
+    """Writing it over the tables would undo the change saved since, so it's dropped instead."""
+    propose_essay(client)
+    conn = store.connect(db, autocommit=True)  # another device, say, saving in between
+    [lab] = [i for i in store.list_items(conn) if i.title == "Chemistry lab"]
+    store.put_item(conn, replace(lab, title="Chem lab"))
+
+    refused = client.post("/api/proposal/accept", params={"week": WEEK})
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == api.PROPOSAL_STALE
+    assert store.load_proposal(conn) is None  # dropped, so the page can carry on
+    assert "Essay" not in stored_titles(db) and "Chem lab" in stored_titles(db)
+    assert get(client)["proposal"] is None
+
+
+def test_viewing_while_a_proposal_waits_writes_nothing(client: TestClient, db: Path) -> None:
+    """A week with no plan is planned for the response only, so Accept still finds the data it was made from."""
+    propose_essay(client)
+    conn = store.connect(db, autocommit=True)
+    version, planned = store.data_version(conn), store.planned_weeks(conn)
+    assert date.fromisoformat(WEEK_2) not in planned
+
+    later = get(client, WEEK_2)
+    get(client, WEEK_2)
+    client.get("/api/projects")
+
+    assert later["proposal"]["summary"] == "Add Essay"
+    assert store.data_version(conn) == version and store.planned_weeks(conn) == planned
+    assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
 
 
 def test_answering_with_nothing_waiting_is_404(client: TestClient) -> None:

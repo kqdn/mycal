@@ -403,8 +403,11 @@ export default function App() {
       showSaved(accept ? await acceptProposal(weekStart) : await discardProposal(weekStart))
       return true
     } catch (error) {
-      if (error instanceof WeekError && error.kind === 'missing') {
-        // Nothing waits any more (say, a check-in saved on its own): show the week as it is.
+      // Nothing waits any more (say, a check-in saved on its own), or Accept found the schedule changed
+      // since the plan was made and dropped it (409): show the week as it is now.
+      const stale = accept && error instanceof WeekError && error.kind === 'confirm'
+      if ((error instanceof WeekError && error.kind === 'missing') || stale) {
+        if (stale) setPageProblem({ title: "Couldn't accept the new plan", body: error.message })
         clearWeekCache()
         setResult(undefined)
         setDraft(null)

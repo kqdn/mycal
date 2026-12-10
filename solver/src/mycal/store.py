@@ -248,34 +248,13 @@ def connect(path: Path | str, autocommit: bool = False) -> sqlite3.Connection:
     return conn
 
 
-def _open(path: Path | str, check_same_thread: bool = True) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, autocommit=True, check_same_thread=check_same_thread)
+def _open(path: Path | str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, autocommit=True)
     conn.row_factory = sqlite3.Row
     # Off by default in SQLite, and a no-op inside a transaction, so set it before the first one opens.
     conn.execute("PRAGMA foreign_keys = ON")
     conn.autocommit = False
     return conn
-
-
-def copy_in_memory(conn: sqlite3.Connection) -> sqlite3.Connection:
-    """A throwaway in-memory copy of the whole database, to try a change on before keeping it.
-
-    Commits `conn` first: a backup can't read through a connection holding uncommitted writes.
-    """
-    conn.commit()
-    copy = _open(":memory:", check_same_thread=False)  # a proposal is used by later requests
-    conn.backup(copy)
-    return copy
-
-
-def keep_copy(copy: sqlite3.Connection, conn: sqlite3.Connection) -> None:
-    """Write a copy made by copy_in_memory back over the database, replacing it as a whole.
-
-    A backup needs both ends outside a transaction, so both are committed first.
-    """
-    copy.commit()
-    conn.commit()
-    copy.backup(conn)
 
 
 def migrate(conn: sqlite3.Connection) -> None:

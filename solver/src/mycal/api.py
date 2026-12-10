@@ -9,8 +9,9 @@ later views are instant and the plan survives restarts. A week re-plans when
 its plan is cleared (an import clears every week's plan), and adding or
 deleting an item re-plans the weeks it touches right away.
 
-Adding or editing an item is all or nothing: the change is tried on an
-in-memory copy of the database, and only kept if all of the item's work fits
+Each request is one transaction (see database()). Adding or editing an item
+is all or nothing: the change is tried inside a savepoint (store.trial), and
+only kept if all of the item's work fits
 and no other item ends up with more work left over (without blocks) than
 before. A week always gets a plan; work that doesn't fit is listed in the
 week's unscheduled items with the reason.
@@ -23,16 +24,21 @@ Series (Milestone 6) are added, changed and deleted here too. A series
 reaches every week, so adding or changing one re-plans like a work frame
 change; the planner creates its occurrences in each week it plans.
 
-Proposals (Milestone 8). A change sent with propose=true is worked out on the
-in-memory copy as usual, but instead of being saved, the copy is held as the
-waiting proposal: week responses carry its version of the week (`proposal`),
-and Accept writes it over the database while Discard drops it. Work it leaves
-over is listed instead of refused. One proposal waits at a time, in memory
-only (an API restart discards it), and other changes get 409 until it is
-accepted or discarded, since Accept replaces the whole database. A check-in
-that goes unanswered still saves on its own; it drops the waiting proposal
-and the next response says so (`notice`). Without propose, changes save
-right away as before.
+Proposals (Milestone 8). A change sent with propose=true is worked out in a
+savepoint as usual, but instead of being kept, a snapshot of the user tables
+after it is stored as the waiting proposal (Milestone 11b: in the database,
+so it survives a restart) and the savepoint is undone. Week responses carry
+its version of the week (`proposal`), worked out by restoring the snapshot
+in a savepoint that is undone again. Accept writes the snapshot over the
+user tables, only if nothing was saved since it was made (the data version,
+else 409 and it's dropped); Discard drops it. Work it leaves over is listed
+instead of refused. One proposal waits at a time, and other changes get 409
+until it is accepted or discarded. While it waits, nothing but Accept,
+Discard and unanswered check-ins writes: a week with no plan is planned in a
+savepoint that is undone after the response is built. A check-in that goes
+unanswered still saves on its own; it drops the waiting proposal and the
+next response says so (`notice`). Without propose, changes save right away
+as before.
 
 Check-ins (Milestone 7) are answered here, through checkins.py, all or
 nothing like adding an item. Viewing a week or listing check-ins first turns
@@ -110,39 +116,36 @@ _lock = threading.Lock()
 app = FastAPI(title="mycal")
 
 
-@dataclass(slots=True)
-class Proposal:
-    """A change worked out on an in-memory copy and held there until Accept or Discard."""
-
-    trial: sqlite3.Connection
-    summary: str
-    left_over: list[tuple[Item, int]]  # items with more work left over than before, and how many minutes
-    weeks: list[date]  # the weeks the change re-planned
-    before: list[Block]  # every block before the change, to tell which re-planned weeks changed
-
-
-# The waiting proposal, if any, and a one-time note for the next week response.
-# Requests take turns (_lock), so these are only touched by one at a time.
-_proposal: Proposal | None = None
-_notice: str | None = None
-
 PROPOSAL_WAITING = "Accept or discard the proposed change first."
 NO_PROPOSAL = "There is no proposed change waiting."
 PROPOSAL_DROPPED = "A check-in went unanswered and saved on its own, so the proposed change was dropped. Make it again."
+PROPOSAL_STALE = "Your schedule changed after this was proposed, so it was dropped. Make the change again."
 
 
-def _no_proposal_waiting() -> None:
-    """409 while a proposal waits: Accept replaces the whole database, so another change would be lost."""
-    if _proposal is not None:
+def _no_proposal_waiting(conn: sqlite3.Connection) -> None:
+    """409 while a proposal waits: Accept replaces the user tables, so another change would be lost."""
+    if store.proposal_waiting(conn):
         raise HTTPException(status_code=409, detail=PROPOSAL_WAITING)
 
 
-def _drop_proposal(notice: str | None = None) -> None:
-    global _proposal, _notice
-    if _proposal is not None:
-        _proposal.trial.close()
-        _proposal = None
-        _notice = notice
+def _drop_proposal(conn: sqlite3.Connection, notice: str | None = None) -> None:
+    """Drop the waiting proposal, if any, leaving `notice` for the next week response."""
+    if store.proposal_waiting(conn):
+        store.drop_proposal(conn)
+        store.set_notice(conn, notice)
+
+
+@contextmanager
+def _viewing(conn: sqlite3.Connection) -> Iterator[None]:
+    """While a proposal waits, undo whatever planning a view does once its response is built.
+
+    Saving a plan would move the data version on, and Accept would then refuse the proposal.
+    """
+    if not store.proposal_waiting(conn):
+        yield
+        return
+    with store.trial(conn):
+        yield
 
 
 @app.exception_handler(RequestValidationError)
@@ -350,26 +353,39 @@ def get_week(week_start: date) -> WeekOut:
     with database() as (conn, settings):
         moment = now()
         _expire_check_ins(conn, settings, moment)
-        try:
-            _ensure_planned(conn, settings, week_start, moment)
-        except PlannerTimeout as error:
-            log.warning("%s: %s", week_start, error)
-            raise HTTPException(status_code=503, detail=VIEW_TIMED_OUT) from error
-        # Planning a week for the first time can place blocks that ended long ago (a past lecture).
-        if _expire_check_ins(conn, settings, moment):
-            return _view(conn, settings, week_start, moment)
-        return week_out(conn, settings, week_start, moment)
+        with _viewing(conn):
+            try:
+                _ensure_planned(conn, settings, week_start, moment)
+            except PlannerTimeout as error:
+                log.warning("%s: %s", week_start, error)
+                raise HTTPException(status_code=503, detail=VIEW_TIMED_OUT) from error
+            # Planning a week for the first time can place blocks that ended long ago (a past lecture).
+            # Not while a proposal waits: that plan is undone after this response, so its blocks aren't real yet.
+            if not store.proposal_waiting(conn) and _expire_check_ins(conn, settings, moment):
+                return _view(conn, settings, week_start, moment)
+            out = week_out(conn, settings, week_start, moment, with_proposal=False)
+        return _with_proposal(conn, settings, out, week_start, moment)
 
 
 @app.post("/api/proposal/accept")
 def accept_proposal(week: date) -> WeekOut:
-    """Save the waiting proposal over the database and return the viewed `week`. 404 if none waits."""
+    """Save the waiting proposal over the user tables and return the viewed `week`. 404 if none waits.
+
+    409 if anything was saved since it was made (an unanswered check-in, another device): the proposal
+    is dropped then, since writing it over the tables would undo that.
+    """
     with database() as (conn, settings):
-        if _proposal is None:
+        proposal = store.load_proposal(conn)
+        if proposal is None:
             raise HTTPException(status_code=404, detail=NO_PROPOSAL)
-        store.keep_copy(_proposal.trial, conn)
-        log.info("accepted %s", _proposal.summary)
-        _drop_proposal()
+        if store.data_version(conn) != proposal.base_version:
+            log.info("refused stale proposal %s", proposal.summary)
+            _drop_proposal(conn)
+            conn.commit()  # the error rolls the request back, but the drop must stay
+            raise HTTPException(status_code=409, detail=PROPOSAL_STALE)
+        store.restore(conn, proposal.snapshot)
+        _drop_proposal(conn)
+        log.info("accepted %s", proposal.summary)
         return _view(conn, settings, week, now())
 
 
@@ -377,10 +393,11 @@ def accept_proposal(week: date) -> WeekOut:
 def discard_proposal(week: date) -> WeekOut:
     """Drop the waiting proposal, changing nothing, and return the viewed `week`. 404 if none waits."""
     with database() as (conn, settings):
-        if _proposal is None:
+        proposal = store.load_proposal(conn)
+        if proposal is None:
             raise HTTPException(status_code=404, detail=NO_PROPOSAL)
-        log.info("discarded %s", _proposal.summary)
-        _drop_proposal()
+        log.info("discarded %s", proposal.summary)
+        _drop_proposal(conn)
         return _view(conn, settings, week, now())
 
 
@@ -508,7 +525,7 @@ def delete_item(item_id: UUID, week: date, propose: bool = False) -> WeekOut:
             raise HTTPException(status_code=404, detail=ITEM_GONE)
         if item.flex_preset is FlexPreset.PROJECT:
             raise HTTPException(status_code=422, detail=NOT_A_PROJECT_ITEM)
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         blocks = store.list_blocks(conn)
         weeks = weeks_of_blocks([b for b in blocks if b.item_id == item_id], settings.timezone)
@@ -568,7 +585,7 @@ def update_item(item_id: UUID, request: ItemIn, week: date) -> WeekOut:
             raise HTTPException(status_code=422, detail=NOT_A_PROJECT_ITEM)
         if not editable(old):
             raise HTTPException(status_code=422, detail=CUSTOM_NOT_EDITABLE)
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         blocks = [b for b in store.list_blocks(conn) if b.item_id == item_id]
         moved = _when(request) != _when(from_item(old, None, settings))
@@ -609,14 +626,12 @@ def update_item(item_id: UUID, request: ItemIn, week: date) -> WeekOut:
             _put_and_plan(
                 conn, settings, new, min(weeks), max(weeks), moment, EDIT_TIMED_OUT, request.accept_shortfall,
                 propose=f"Change {new.title}" if request.propose else None, drop=[b.id for b in started] + trimmed,
-                put=shortened,
+                put=shortened, hand_edited=new.series_id is not None,
             )
         else:
             store.put_item(conn, new)  # nothing left to place, say a past item's new title
-        if new.series_id is not None:
-            # A series edit leaves it alone from now on. A proposal holds the mark too, so Accept
-            # keeps it (Accept writes the proposal over the database) and Discard drops it.
-            store.mark_hand_edited(_proposal.trial if request.propose and _proposal else conn, new.id)
+            if new.series_id is not None:
+                store.mark_hand_edited(conn, new.id)  # a series edit leaves it alone from now on
         log.info("edited %r, re-planned %s", new.title, f"{min(weeks)} to {max(weeks)}" if weeks else "nothing")
         return _view(conn, settings, week, moment)
 
@@ -898,7 +913,7 @@ def _expire_check_ins(conn: sqlite3.Connection, settings: SolverSettings, moment
     resolutions = checkins.expire_all(conn, settings, moment)
     if not resolutions:
         return False
-    _drop_proposal(PROPOSAL_DROPPED)  # this saves to the database, which Accept would overwrite
+    _drop_proposal(conn, PROPOSAL_DROPPED)  # this saves to the database, which Accept would overwrite
     try:
         _save_check_ins(conn, settings, resolutions, moment, "unanswered check-ins")
     except HTTPException:
@@ -970,7 +985,7 @@ def _save_check_ins(
 def accept_shortfall(item_id: UUID, week: date) -> WeekOut:
     """Hide the banner for an item getting fewer sessions, until it drops further. Returns the viewed `week`."""
     with database() as (conn, settings):
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         short = next((s for s in _shortfalls(conn, settings, moment) if s.item_id == item_id), None)
         if short is not None:
@@ -1315,7 +1330,7 @@ def delete_series(series_id: UUID, week: date, propose: bool = False) -> WeekOut
         series = store.get_series(conn, series_id)
         if series is None:
             raise HTTPException(status_code=404, detail=SERIES_GONE)
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         gone = {o.id for o in _not_started(conn, settings, series_id, moment)}
         weeks = weeks_of_blocks([b for b in store.list_blocks(conn) if b.item_id in gone], settings.timezone)
@@ -1607,7 +1622,7 @@ PROJECT_DOES_NOT_FIT = (
 @app.get("/api/projects")
 def list_projects() -> list[ProjectOut]:
     """Every project, soonest deadline first, with its subtasks and progress."""
-    with database() as (conn, settings):
+    with database() as (conn, settings), _viewing(conn):
         moment = now()
         _plan_this_week(conn, settings, moment)
         projects = [_project_out(conn, settings, p, moment) for p in store.list_projects(conn)]
@@ -1616,7 +1631,7 @@ def list_projects() -> list[ProjectOut]:
 
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: UUID) -> ProjectOut:
-    with database() as (conn, settings):
+    with database() as (conn, settings), _viewing(conn):
         moment = now()
         project = _project_or_404(conn, project_id)
         _plan_this_week(conn, settings, moment)
@@ -1632,7 +1647,7 @@ def add_project(request: ProjectIn, week: date) -> WeekOut:
     """
     with database() as (conn, settings):
         moment = now()
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         try:
             deadline = _project_deadline(request, settings, moment)
             project = projects.project_item(_project_title(request.title), deadline, request.in_order)
@@ -1663,7 +1678,7 @@ def update_project(project_id: UUID, request: ProjectEditIn, week: date) -> Week
     """
     with database() as (conn, settings):
         old = _project_or_404(conn, project_id)
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         try:
             deadline = _project_deadline(request, settings, moment, check_past=False)
@@ -1721,7 +1736,7 @@ def delete_project(project_id: UUID, week: date, propose: bool = False) -> WeekO
     """Delete a project and its subtasks. With check-in history, they are archived instead (like an item)."""
     with database() as (conn, settings):
         project = _project_or_404(conn, project_id)
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         subtask_ids = {s.id for s in store.list_subtasks(conn, project_id)}
         blocks = store.list_blocks(conn)
@@ -1754,7 +1769,7 @@ def add_subtask(project_id: UUID, request: NewSubtaskIn, week: date) -> WeekOut:
     """Add a subtask at the end of the project and plan it. Change or delete one through /api/items."""
     with database() as (conn, settings):
         project = _project_or_404(conn, project_id)
-        _no_proposal_waiting()
+        _no_proposal_waiting(conn)
         moment = now()
         try:
             subtask = _subtask(request, project, settings, moment)
@@ -2365,6 +2380,7 @@ def _put_and_plan(
     propose: str | None = None,
     drop: list[UUID] | None = None,
     put: list[Block] | None = None,
+    hand_edited: bool = False,
 ) -> None:
     """Store the item (new or changed) and re-plan [first..last], or raise HTTPException and change nothing.
 
@@ -2373,6 +2389,8 @@ def _put_and_plan(
     With `propose` (its summary), it becomes the waiting proposal instead (see _change_and_plan).
     `drop` are blocks removed first: a fixed event's started session when its time changes, or a
     locked session trimmed away (trim_locked). `put` are blocks stored as given: trimmed sessions.
+    `hand_edited` marks a series occurrence edited on its own, as part of the change, so a proposal
+    holds the mark too (Accept keeps it, Discard drops it).
     """
     before = _shortfalls(conn, settings, moment)
 
@@ -2387,6 +2405,8 @@ def _put_and_plan(
         store.delete_blocks(trial, drop or [])
         store.put_blocks(trial, put or [])
         store.put_item(trial, item)
+        if hand_edited:
+            store.mark_hand_edited(trial, item.id)
 
     _change_and_plan(
         conn,
@@ -2424,63 +2444,74 @@ def _change_and_plan(
 
     Returns whether the change is held as a proposal rather than saved.
 
-    Tried on an in-memory copy. It is kept only if no item due in the span
-    ends up with more work left over than before (else 422 with
-    `broke(titles)`) and `check`, if given, raises nothing. With
+    Tried inside a savepoint (store.trial) on the request's own connection,
+    which `change` and `check` get as their argument. It is kept only if no
+    item due in the span ends up with more work left over than before (else
+    422 with `broke(titles)`) and `check`, if given, raises nothing. With
     `clear_plans`, every week's plan mark is cleared after the change, so
     weeks outside the span re-plan when next viewed.
 
-    With `propose` (the change's summary, "Add Essay"), the copy is held as
-    the waiting proposal instead of saved, and work left over is listed in it
-    rather than refused (a 422 from `check` too). Other errors, like a 409
-    asking to confirm fewer sessions, still come back. 409 while another
-    proposal waits. With `save_if_only` too (block ids), it is saved right away
+    With `propose` (the change's summary, "Add Essay"), a snapshot of the
+    user tables after the change is stored as the waiting proposal and the
+    change itself is undone, and work left over is listed in it rather than
+    refused (a 422 from `check` too). Other errors, like a 409 asking to
+    confirm fewer sessions, still come back. 409 while another proposal
+    waits. With `save_if_only` too (block ids), it is saved right away
     instead when no other block changed and no work is left over (+15 min).
     `save_if_only_items` also leaves out every block of those items (a fixed
     event's session is placed again with a new id).
+
+    The savepoint holds SQLite's write lock while the solver runs. Fine with
+    one process lock (_lock); Postgres in 11c needs a rethink (see the PRD).
     """
-    global _proposal
-    _no_proposal_waiting()
-    trial = store.copy_in_memory(conn)
-    held = False
+    _no_proposal_waiting(conn)
+    held: store.StoredProposal | None = None
     try:
-        _plan_baseline(trial, settings, first, last, moment)
-        before = left_over_min(trial, settings, first, last, moment)
-        blocks_before = store.list_blocks(trial, include_archived=True)
-        change(trial)
-        if clear_plans:
-            store.clear_plans(trial)
-        plan_weeks(trial, settings, first, last, moment)
-        after = left_over_min(trial, settings, first, last, moment)
-        worse = [(item, minutes) for item_id, (item, minutes) in after.items() if minutes > before.get(item_id, (item, 0))[1]]
-        if worse and propose is None:
-            raise HTTPException(status_code=422, detail=broke(sorted(item.title for item, _ in worse)))
-        if check is not None:
-            try:
-                check(trial)
-            except HTTPException as error:
-                if propose is None or error.status_code != 422:
-                    raise
-        quiet = (
-            save_if_only is not None
-            and not worse
-            and not _moved_besides(blocks_before, trial, save_if_only, save_if_only_items or set())
-        )
-        if propose is None or quiet:
-            store.keep_copy(trial, conn)
-        else:
-            weeks = [first + timedelta(weeks=n) for n in range((last - first).days // 7 + 1)]
-            left = sorted(worse, key=lambda pair: pair[0].title)
-            _proposal = Proposal(trial, propose, left, weeks, blocks_before)
-            held = True
-            log.info("proposed %s, re-planned %s to %s", propose, first, last)
+        with store.trial(conn) as attempt:
+            _plan_baseline(conn, settings, first, last, moment)
+            before = left_over_min(conn, settings, first, last, moment)
+            blocks_before = store.list_blocks(conn, include_archived=True)
+            change(conn)
+            if clear_plans:
+                store.clear_plans(conn)
+            plan_weeks(conn, settings, first, last, moment)
+            after = left_over_min(conn, settings, first, last, moment)
+            worse = [(item, minutes) for item_id, (item, minutes) in after.items() if minutes > before.get(item_id, (item, 0))[1]]
+            if worse and propose is None:
+                raise HTTPException(status_code=422, detail=broke(sorted(item.title for item, _ in worse)))
+            if check is not None:
+                try:
+                    check(conn)
+                except HTTPException as error:
+                    if propose is None or error.status_code != 422:
+                        raise
+            quiet = (
+                save_if_only is not None
+                and not worse
+                and not _moved_besides(blocks_before, conn, save_if_only, save_if_only_items or set())
+            )
+            if propose is None or quiet:
+                attempt.keep()
+            else:
+                weeks = [first + timedelta(weeks=n) for n in range((last - first).days // 7 + 1)]
+                left = sorted(worse, key=lambda pair: pair[0].title)
+                held = store.StoredProposal(
+                    summary=propose,
+                    left_over=[(item.id, minutes) for item, minutes in left],
+                    weeks=weeks,
+                    blocks_before=[(b.id, b.start, b.end) for b in blocks_before],
+                    snapshot=store.snapshot(conn),
+                    base_version=0,  # set below, once the change is undone
+                )
     except PlannerTimeout as error:
         log.warning("saving %s: %s", log_name, error)
         raise HTTPException(status_code=503, detail=timed_out) from error
-    finally:
-        if not held:
-            trial.close()
-    return held
+    if held is None:
+        return False
+    held.base_version = store.data_version(conn)
+    store.save_proposal(conn, held)
+    log.info("proposed %s, re-planned %s to %s", propose, first, last)
+    return True
 
 
 def _moved_besides(before: list[Block], trial: sqlite3.Connection, ids: set[UUID], items: set[UUID]) -> bool:
@@ -2542,12 +2573,17 @@ def _ensure_planned(conn: sqlite3.Connection, settings: SolverSettings, week_sta
 
 
 def _view(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime) -> WeekOut:
-    """The viewed week after a change that already happened: planned if needed, else (on a timeout) as stored."""
-    try:
-        _ensure_planned(conn, settings, week_start, moment)
-    except PlannerTimeout as error:
-        log.warning("%s: %s", week_start, error)
-    return week_out(conn, settings, week_start, moment)
+    """The viewed week after a change that already happened: planned if needed, else (on a timeout) as stored.
+
+    While a proposal waits, the planning is undone after the response is built (see _viewing).
+    """
+    with _viewing(conn):
+        try:
+            _ensure_planned(conn, settings, week_start, moment)
+        except PlannerTimeout as error:
+            log.warning("%s: %s", week_start, error)
+        out = week_out(conn, settings, week_start, moment, with_proposal=False)
+    return _with_proposal(conn, settings, out, week_start, moment)
 
 
 def _plan_baseline(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, moment: datetime) -> None:
@@ -2744,53 +2780,69 @@ def week_out(
 ) -> WeekOut:
     """The week's stored blocks and frames as a response. Estimates are the work items have as of `moment`.
 
-    `with_proposal` adds the waiting proposal's version of the week and the one-time notice.
+    `with_proposal` adds the waiting proposal's version of the week and takes the one-time notice
+    (see _with_proposal). Leave it off inside a savepoint that is undone, or the notice comes back.
     """
-    global _notice
     out = _week_out(conn, settings, week_start, moment)
     out.overlaps = _overlaps(out.blocks)
     if not with_proposal:
         return out
-    notice, _notice = _notice, None
-    return out.model_copy(update={"proposal": _proposal_out(settings, week_start, moment), "notice": notice})
+    return _with_proposal(conn, settings, out, week_start, moment)
 
 
-def _proposal_out(settings: SolverSettings, week_start: date, moment: datetime) -> ProposalOut | None:
-    """The waiting proposal's version of the week, planning the week in it first if it has no plan there."""
-    if _proposal is None:
+def _with_proposal(conn: sqlite3.Connection, settings: SolverSettings, out: WeekOut, week_start: date, moment: datetime) -> WeekOut:
+    """The week response with the waiting proposal's version of the week and the one-time notice (taken, so it shows once)."""
+    notice = store.take_notice(conn)
+    return out.model_copy(update={"proposal": _proposal_out(conn, settings, week_start, moment), "notice": notice})
+
+
+def _proposal_out(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime) -> ProposalOut | None:
+    """The waiting proposal's version of the week, planning the week in it first if it has no plan there.
+
+    Worked out by restoring the proposal's snapshot in a savepoint that is undone afterwards.
+    """
+    proposal = store.load_proposal(conn)
+    if proposal is None:
         return None
-    try:
-        _ensure_planned(_proposal.trial, settings, week_start, moment)
-    except PlannerTimeout as error:
-        log.warning("%s in the proposal: %s", week_start, error)
-    week = week_out(_proposal.trial, settings, week_start, moment, with_proposal=False)
+    with store.trial(conn):
+        store.restore(conn, proposal.snapshot)
+        try:
+            _ensure_planned(conn, settings, week_start, moment)
+        except PlannerTimeout as error:
+            log.warning("%s in the proposal: %s", week_start, error)
+        week = week_out(conn, settings, week_start, moment, with_proposal=False)
+        after = store.list_blocks(conn, include_archived=True)
+        left: list[LeftOverOut] = []
+        for item_id, minutes in proposal.left_over:
+            item = store.get_item(conn, item_id)
+            if item is not None:
+                left.append(LeftOverOut(item_id=item.id, title=item.title, minutes=minutes, message=left_over_message(item, minutes, settings.timezone)))
     return ProposalOut(
-        summary=_proposal.summary,
+        summary=proposal.summary,
         blocks=week.blocks,
         unscheduled=week.unscheduled,
-        left_over=[
-            LeftOverOut(item_id=item.id, title=item.title, minutes=minutes, message=left_over_message(item, minutes, settings.timezone))
-            for item, minutes in _proposal.left_over
-        ],
+        left_over=left,
         overlaps=_overlaps(week.blocks),
         other_weeks=[
             OtherWeekOut(week_start=other, changes=count)
-            for other in _proposal.weeks
-            if other != week_start and (count := _changed_blocks(_proposal, other, settings.timezone))
+            for other in proposal.weeks
+            if other != week_start and (count := _changed_blocks(proposal.blocks_before, after, other, settings.timezone))
         ],
     )
 
 
-def _changed_blocks(proposal: Proposal, week_start: date, timezone: str) -> int:
+def _changed_blocks(
+    before: list[tuple[UUID, datetime, datetime]], after: list[Block], week_start: date, timezone: str
+) -> int:
     """How many of the week's blocks the proposal adds, moves, resizes or removes, matched by id like the page does."""
     week = week_horizon(week_start, timezone)
 
-    def spans(blocks: list[Block]) -> dict[UUID, tuple[datetime, datetime]]:
-        return {b.id: (b.start, b.end) for b in blocks if b.start < week.end and b.end > week.start}
+    def spans(blocks: list[tuple[UUID, datetime, datetime]]) -> dict[UUID, tuple[datetime, datetime]]:
+        return {block_id: (start, end) for block_id, start, end in blocks if start < week.end and end > week.start}
 
-    before = spans(proposal.before)
-    after = spans(store.list_blocks(proposal.trial, include_archived=True))
-    return sum(1 for block_id in before.keys() | after.keys() if before.get(block_id) != after.get(block_id))
+    old = spans(before)
+    new = spans([(b.id, b.start, b.end) for b in after])
+    return sum(1 for block_id in old.keys() | new.keys() if old.get(block_id) != new.get(block_id))
 
 
 def _overlaps(blocks: list[BlockOut]) -> list[tuple[UUID, UUID]]:
