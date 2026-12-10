@@ -1,6 +1,6 @@
 """Fixed events (items with no estimate) keep their real times, even off the slot grid.
 
-Berkeley classes start at :10. A fixed event is never moved or rounded; other
+Classes often start at :10. A fixed event is never moved or rounded; other
 work stays off every slot it touches. Fixed events may overlap each other
 and kept blocks (double booking); solve() plans them and reports each overlap.
 """
