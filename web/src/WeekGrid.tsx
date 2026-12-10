@@ -6,6 +6,7 @@ import { clickedLength } from './itemForm'
 import type { Arrow } from './proposal'
 import { initialScrollMinute, lanes, minutesToPx, pieces, slotAt, slotHasBegun, textMode, weekDates, type Lane, type Piece } from './layout'
 import { hourLabel, range12, time12, toLocal, weekdayShort, type DateString } from './time'
+import { usePhone } from './usePhone'
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h)
 
@@ -420,6 +421,7 @@ interface BlockViewProps {
  * in the compare view selects its change instead, to show its other spot.
  */
 function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, onSelect, draggable, dragged, onPress }: BlockViewProps) {
+  const phone = usePhone()
   const start = toLocal(block.start, timezone)
   const end = toLocal(block.end, timezone)
   const style = { ...place(piece), ...across(lane) }
@@ -435,9 +437,10 @@ function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, o
   let label = `${block.title}, ${weekdayShort(start.date)} ${range12(start.minutes, end.minutes)}`
   if (block.locked) label += ', placed by you'
   if (tag) label += `. ${tag.text}. Select to show the other spot.`
-  // Squeezed into a lane beside an overlapping block, a change tag keeps only its arrow (or its word,
-  // like "New", when it has none); the full text shows on hover and stays in the label and the changes card.
-  const narrow = lane.lanes > 1
+  // Squeezed into a lane beside an overlapping block, or into a phone's narrow day column, a change tag
+  // keeps only its arrow (or its word, like "New", when it has none); the full text shows on hover and
+  // stays in the label and the changes card.
+  const narrow = lane.lanes > 1 || phone
   const tagShown = tag && narrow && tag.arrow ? '' : tag?.text
   const second = tag ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : <span className="block-time">{range12(start.minutes, end.minutes)}</span>
   const lock = block.locked ? <LockIcon /> : null
