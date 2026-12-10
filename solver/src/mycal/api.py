@@ -2800,16 +2800,22 @@ def _proposal_out(conn: sqlite3.Connection, settings: SolverSettings, week_start
     """The waiting proposal's version of the week, planning the week in it first if it has no plan there.
 
     Worked out by restoring the proposal's snapshot in a savepoint that is undone afterwards.
+    A week planned here for the first time goes into the proposal's snapshot (not the user
+    tables), so later views show the same blocks and Accept keeps what was shown.
     """
     proposal = store.load_proposal(conn)
     if proposal is None:
         return None
     with store.trial(conn):
         store.restore(conn, proposal.snapshot)
+        restored = store.data_version(conn)
         try:
             _ensure_planned(conn, settings, week_start, moment)
         except PlannerTimeout as error:
             log.warning("%s in the proposal: %s", week_start, error)
+        planned = store.data_version(conn) != restored
+        if planned:
+            proposal.snapshot = store.snapshot(conn)
         week = week_out(conn, settings, week_start, moment, with_proposal=False)
         after = store.list_blocks(conn, include_archived=True)
         left: list[LeftOverOut] = []
@@ -2817,6 +2823,8 @@ def _proposal_out(conn: sqlite3.Connection, settings: SolverSettings, week_start
             item = store.get_item(conn, item_id)
             if item is not None:
                 left.append(LeftOverOut(item_id=item.id, title=item.title, minutes=minutes, message=left_over_message(item, minutes, settings.timezone)))
+    if planned:
+        store.save_proposal(conn, proposal)  # the proposal row only: the data version stays put
     return ProposalOut(
         summary=proposal.summary,
         blocks=week.blocks,

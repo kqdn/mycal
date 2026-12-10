@@ -9,7 +9,7 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 
-from mycal import api, store
+from mycal import FlexPreset, Item, api, store
 from mycal.importer import import_week
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "week.toml"
@@ -134,6 +134,21 @@ def test_viewing_while_a_proposal_waits_writes_nothing(client: TestClient, db: P
     assert later["proposal"]["summary"] == "Add Essay"
     assert store.data_version(conn) == version and store.planned_weeks(conn) == planned
     assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+
+
+def test_a_week_first_planned_in_the_proposal_keeps_its_blocks_through_accept(client: TestClient, db: Path) -> None:
+    """Block ids are random, so the proposal keeps the plan it showed instead of planning the week again."""
+    week_3 = "2026-11-30"
+    store.put_item(store.connect(db, autocommit=True), Item("Read", FlexPreset.DAY, preset_params={"day": date(2026, 12, 2)}, estimate_min=60))
+    propose_essay(client)
+    shown = get(client, week_3)["proposal"]["blocks"]
+    assert titles(shown) == {"Read"}  # planned for the first time, in the proposal
+    assert get(client, week_3)["proposal"]["blocks"] == shown  # the same blocks, ids included
+
+    accepted = client.post("/api/proposal/accept", params={"week": week_3})
+
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["blocks"] == shown
 
 
 def test_answering_with_nothing_waiting_is_404(client: TestClient) -> None:
