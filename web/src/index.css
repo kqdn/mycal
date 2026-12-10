@@ -2335,9 +2335,25 @@ button.project-card:hover {
 
   .block,
   .day-column .add-ghost,
-  .day-column .drag-ghost {
+  .day-column .drag-ghost,
+  .other-spot {
     left: 2px;
     right: 2px;
+  }
+
+  .other-spot {
+    border-radius: 6px;
+  }
+
+  /* "Was here" wraps inside the outline instead of spilling out of a 46px column. */
+  .other-spot-label {
+    top: 2px;
+    right: 2px;
+    left: 2px;
+    padding: 0 2px;
+    font-size: 10px;
+    line-height: 12px;
+    text-align: center;
   }
 
   .block,

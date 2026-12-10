@@ -570,6 +570,7 @@ The prototype's phone screens (Today, Check-in, Project), for the installed app 
   - **Page:** 12px side padding, so the grid gets the room.
   - **Grid:** no minimum width, a 34px hour column (labels 10px, 4px from its edge), and a 56px day header row (weekday 11px, date in a 26px circle at 14px). The grid's scroller fills the screen down to the legend above the tab bar (at least 360px).
   - **Blocks:** 2px in from each side of the column (overlapping ones share the column from there, through the `--block-inset-left` and `--block-inset-right` variables), radius 6px, 2px 3px padding, top-aligned. Only the title shows, 11px / 600 with a 13px line height, wrapping over the whole card with hyphenation, never cut to one line. The time ("9:00 to 11:00am", or " · 9:00am" on a short block) is hidden; it's in the details popover and the block's label. A change tag in the new-plan view stays.
+  - **Other spot** ("Was here", "Moves here"): the same 2px insets and 6px radius as a block, so it's as wide as the card it stands for. Its label is 10px with a 12px line height, centered, and wraps inside the outline.
 - **Notifications spike banner:** sits under the top safe area.
 
 ## Keyboard shortcuts
