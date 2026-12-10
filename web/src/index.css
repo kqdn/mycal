@@ -2256,10 +2256,15 @@ button.project-card:hover {
   }
 }
 
-/* A touch screen with no mouse has no keyboard shortcuts, so no "?" button (DESIGN.md, Keyboard shortcuts). */
+/* A touch screen with no mouse has no keyboard shortcuts, so no "?" button (DESIGN.md, Keyboard shortcuts).
+   A press dims what's under the finger instead of Safari's grey tap box (turned off in tokens.css). */
 @media (hover: none) and (pointer: coarse) {
   .help-button {
     display: none;
+  }
+
+  :is(button, a):not(:disabled):not(.dragged):active {
+    opacity: 0.7;
   }
 }
 
@@ -2271,14 +2276,91 @@ button.project-card:hover {
     display: none;
   }
 
-  /* Room for the notch and status bar on top, the tab bar and home indicator below. */
+  /* Room for the notch and status bar on top, the tab bar and home indicator below. The top is 32px,
+     not 20px: iOS blurs a band under the status bar, and anything in it reads as out of focus. */
   .content {
-    padding: calc(20px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    padding: calc(32px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
       calc(96px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   }
 
   .push-spike {
-    margin: calc(12px + env(safe-area-inset-top)) 20px 0;
+    margin: calc(24px + env(safe-area-inset-top)) 20px 0;
+  }
+
+  /* Week: all 7 days fit the screen, so the hours never scroll out of view. Blocks show only their
+     title, wrapped over the whole card; the time is in the details popover. */
+  .content.week-page {
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-left: max(12px, env(safe-area-inset-left));
+  }
+
+  .week-card {
+    --gutter: 34px;
+    --block-inset-left: 2px; /* overlapping blocks share the column from here (WeekGrid, across) */
+    --block-inset-right: 2px;
+  }
+
+  .week-inner {
+    min-width: 0;
+  }
+
+  .week-head {
+    min-height: 56px;
+  }
+
+  .day-head {
+    gap: 2px;
+    padding-top: 8px;
+  }
+
+  .day-weekday {
+    font-size: 11px;
+  }
+
+  .day-date {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+  }
+
+  .week-body {
+    /* The screen less the title row, the tab bar and the safe areas, with the 56px header inside. */
+    height: max(360px, calc(100dvh - 236px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  }
+
+  .hour-label {
+    right: 4px;
+    font-size: 10px;
+  }
+
+  .block,
+  .day-column .add-ghost,
+  .day-column .drag-ghost {
+    left: 2px;
+    right: 2px;
+  }
+
+  .block,
+  .block.one-line,
+  .block.title-only {
+    justify-content: flex-start;
+    padding: 2px 3px;
+    border-radius: 6px;
+  }
+
+  .block-title,
+  .block.title-only .block-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    hyphens: auto; /* "Algo-rithms" rather than "Algori thms" (index.html sets lang="en") */
+    text-overflow: clip;
+    font-size: 11px;
+    line-height: 13px;
+  }
+
+  .block-time,
+  .block-time-inline {
+    display: none;
   }
 
   .push-spike + .content,

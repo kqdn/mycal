@@ -468,7 +468,13 @@ function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, o
         <span className="block-title">
           {lock}
           {block.title}
-          {tag && narrow ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : ` · ${tag ? tag.text : time12(start.minutes)}`}
+          {tag && narrow ? (
+            <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} />
+          ) : tag ? (
+            ` · ${tag.text}`
+          ) : (
+            <span className="block-time-inline">{` · ${time12(start.minutes)}`}</span>
+          )}
         </span>
       )}
       {mode === 'title-only' && (
@@ -518,8 +524,9 @@ function ChangeTag({ text, arrow }: { text: string; arrow: Arrow | null }) {
  */
 function across({ lane, lanes }: Lane): { left?: string; width?: string; right?: string } {
   if (lanes === 1) return {}
-  const share = `(100% - 16px) / ${lanes}`
-  return { left: `calc(12px + ${share} * ${lane})`, width: `calc(${share} - 2px)`, right: 'auto' }
+  // The insets are CSS variables so the phone layout's narrow columns can shrink them (index.css).
+  const share = `(100% - var(--block-inset-left, 12px) - var(--block-inset-right, 4px)) / ${lanes}`
+  return { left: `calc(var(--block-inset-left, 12px) + ${share} * ${lane})`, width: `calc(${share} - 2px)`, right: 'auto' }
 }
 
 function place(piece: Piece): { top: number; height: number } {

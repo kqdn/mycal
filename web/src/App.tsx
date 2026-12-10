@@ -24,6 +24,7 @@ import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
 import { SlidersIcon } from './icons'
 import { newAction } from './nav'
+import { useSwipeNav } from './swipe'
 import { PushSpike } from './PushSpike'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
@@ -495,6 +496,9 @@ export default function App() {
     setView(next)
   }
 
+  // Phone layout: a quick sideways swipe moves between Today, Week and Projects.
+  useSwipeNav(view, show)
+
   /** The bottom bar's New (phone layout): New project on Projects, else New item on the Week page. */
   function newFromBar() {
     const action = newAction(view)
@@ -675,7 +679,7 @@ export default function App() {
       )}
 
       {view === 'week' && (
-        <main className="content">
+        <main className="content week-page">
           <div className="title-row">
             <div className="title-block">
               <span className="eyebrow">
