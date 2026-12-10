@@ -65,20 +65,22 @@ interface Props {
     weekStart: DateString
     save: (request: ItemRequest) => Promise<Week>
   }
+  // The form as it was when its save came back as a new plan, reopened by Back to edit.
+  draft?: ItemForm
   onClose: () => void
-  onSaved: (week: Week) => void
+  onSaved: (week: Week, form: ItemForm) => void // with the form as sent, for Back to edit
 }
 
 /**
  * The Add item dialog (web/DESIGN.md, "Add item dialog"), which also edits an item
  * ("Item details popover", Editing). Mounted while open.
  */
-export function NewItemDialog({ weekStart, timezone, frames, slotMin, editing, start, catchUp, onClose, onSaved }: Props) {
+export function NewItemDialog({ weekStart, timezone, frames, slotMin, editing, start, catchUp, draft, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   // A days or every-day item belongs to its own week; the response shows the viewed one.
   const formWeek = editing?.weekStart ?? catchUp?.weekStart ?? weekStart
-  const [form, setForm] = useState<ItemForm>(() => editing?.form ?? catchUp?.form ?? start ?? emptyForm(weekStart, today()))
+  const [form, setForm] = useState<ItemForm>(() => draft ?? editing?.form ?? catchUp?.form ?? start ?? emptyForm(weekStart, today()))
   const [touched, setTouched] = useState<Set<Field>>(new Set())
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
@@ -151,7 +153,7 @@ export function NewItemDialog({ weekStart, timezone, frames, slotMin, editing, s
       else if (editing) week = await updateItem(editing.id, toRequest(form, formWeek), weekStart)
       else if (repeats(form)) week = await addSeries(toSeriesRequest(form, weekStart))
       else week = await addItem(toRequest(form, weekStart))
-      onSaved(week)
+      onSaved(week, form)
       dialog.current?.close()
     } catch (error) {
       setServerError(error instanceof WeekError ? error.message : "Can't reach the planner. Is uv run mycal-api running?")

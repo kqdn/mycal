@@ -19,19 +19,21 @@ interface Props {
   week: DateString // the week to return, where the new plan shows
   timezone: string
   editing?: ProjectOut // set to edit or delete this project
+  draft?: ProjectForm // the form as it was when its save came back as a new plan (Back to edit)
   onClose: () => void
-  onSaved: (week: Week) => void // the change came back as a new plan to accept
+  // The change came back as a new plan to accept, with the form for Back to edit (null after a delete).
+  onSaved: (week: Week, form: ProjectForm | null) => void
 }
 
 const CANT_REACH = "Can't reach the planner. Is uv run mycal-api running?"
 
 /** The New project and Edit project dialog (web/DESIGN.md, "Projects"). Mounted while open. */
-export function ProjectDialog({ week, timezone, editing, onClose, onSaved }: Props) {
+export function ProjectDialog({ week, timezone, editing, draft, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const cancelDelete = useRef<HTMLButtonElement>(null)
-  const [form, setForm] = useState<ProjectForm>(() => (editing ? projectFormFrom(editing) : emptyProjectForm(today())))
+  const [form, setForm] = useState<ProjectForm>(() => draft ?? (editing ? projectFormFrom(editing) : emptyProjectForm(today())))
   const [showErrors, setShowErrors] = useState(false)
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
@@ -80,7 +82,7 @@ export function ProjectDialog({ week, timezone, editing, onClose, onSaved }: Pro
     try {
       const request = toProjectRequest(form)
       const returned = editing ? await updateProject(editing.id, request, week) : await addProject(request, week)
-      onSaved(returned)
+      onSaved(returned, form)
       dialog.current?.close()
     } catch (error) {
       setServerError(error instanceof WeekError ? error.message : CANT_REACH)
@@ -93,7 +95,7 @@ export function ProjectDialog({ week, timezone, editing, onClose, onSaved }: Pro
     setDeleting(true)
     setDeleteError(null)
     try {
-      onSaved(await deleteProject(editing.id, week))
+      onSaved(await deleteProject(editing.id, week), null)
       dialog.current?.close()
     } catch (error) {
       setDeleteError(error instanceof WeekError ? error.message : CANT_REACH)

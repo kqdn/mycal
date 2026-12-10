@@ -9,15 +9,16 @@ interface ControlsProps {
   answering: 'accept' | 'discard' | null // which button is running
   onShow: (proposal: boolean) => void
   onAccept: () => void
-  onDiscard: () => void
+  backToEdit: boolean // a dialog made the new plan: going back drops it and reopens the dialog as it was
+  onDiscard: () => void // Discard, or Back to edit
 }
 
 /**
  * One toggle that names the plan on screen ("New plan" green and filled, "Current plan" white and
- * outlined) and flips to the other, then Discard and Accept. Accept only from the new plan, so you
+ * outlined) and flips to the other, then Discard (Back to edit when a dialog made the new plan) and Accept. Accept only from the new plan, so you
  * see what you accept. On screen the proposal is "the new plan".
  */
-export function CompareControls({ showProposal, answering, onShow, onAccept, onDiscard }: ControlsProps) {
+export function CompareControls({ showProposal, answering, onShow, onAccept, backToEdit, onDiscard }: ControlsProps) {
   const busy = answering !== null
   return (
     <div className="compare-controls">
@@ -37,8 +38,14 @@ export function CompareControls({ showProposal, answering, onShow, onAccept, onD
           <span className={showProposal ? 'hidden' : ''}>Current plan</span>
         </span>
       </button>
-      <button type="button" className="secondary-button" disabled={busy} onClick={onDiscard}>
-        {answering === 'discard' ? 'Discarding...' : 'Discard'}
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={busy}
+        title={backToEdit ? 'Drop the new plan and change what you entered (Esc)' : 'Drop the new plan (Esc)'}
+        onClick={onDiscard}
+      >
+        {backToEdit ? (answering === 'discard' ? 'Opening...' : 'Back to edit') : answering === 'discard' ? 'Discarding...' : 'Discard'}
       </button>
       <button
         type="button"

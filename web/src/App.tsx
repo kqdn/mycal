@@ -33,6 +33,7 @@ import { ChangesCard, CompareControls } from './ProposalBanner'
 import { MoveChoice } from './MoveChoice'
 import { formFromSeries, toSeriesRequest } from './repeatForm'
 import { ProjectsPage } from './ProjectsPage'
+import { draftView, type Draft, type EditingItem } from './draft'
 import { RulesPage } from './RulesPage'
 import { TodayPage } from './TodayPage'
 import { ShortcutsHelp } from './ShortcutsHelp'
@@ -88,14 +89,11 @@ export default function App() {
   // Editing: the item being loaded for the dialog, why that failed, and the dialog's starting point.
   const [opening, setOpening] = useState<string | null>(null)
   const [openError, setOpenError] = useState<{ itemId: string; message: string } | null>(null)
-  const [editing, setEditing] = useState<{
-    kind: 'item' | 'series'
-    repeatable?: boolean // a one-off item, which the Repeats field can turn into a series
-    id: string
-    source: string | null
-    form: ItemForm
-    weekStart: DateString
-  } | null>(null)
+  const [editing, setEditing] = useState<EditingItem | null>(null)
+  // Back to edit: what the dialog held when its save came back as the waiting new plan (`draft`),
+  // and, once that plan is dropped, the dialog to reopen with it (`resume`), cleared when it closes.
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [resume, setResume] = useState<Draft | null>(null)
   // Check-ins (Milestone 7): the pending list, refreshed every minute, and the one being answered.
   const [checkIns, setCheckIns] = useState<CheckIn[]>([])
   const [checkingIn, setCheckingIn] = useState<CheckInTarget | null>(null)
@@ -355,32 +353,52 @@ export default function App() {
     }
   }
 
-  function showSaved(week: Week) {
+  /** Show a saved week. `from` is the dialog that made it, kept for Back to edit while its new plan waits. */
+  function showSaved(week: Week, from: Draft | null = null) {
     setResult({ for: weekStart, status: 'ready', week })
+    setDraft(week.proposal ? from : null)
     // Any change can add or settle check-ins; this week is already fresh, so don't reload it.
     lastPending.current = null
     refreshCheckIns()
   }
 
-  async function answerProposal(accept: boolean) {
+  /** Accept or Discard the new plan. True once nothing waits any more. */
+  async function answerProposal(accept: boolean): Promise<boolean> {
     const summary = proposal?.summary ?? ''
     setAnswering(accept ? 'accept' : 'discard')
     setProposalError(null)
     try {
       showSaved(accept ? await acceptProposal(weekStart) : await discardProposal(weekStart))
+      return true
     } catch (error) {
       if (error instanceof WeekError && error.kind === 'missing') {
         // Nothing waits any more (say, a check-in saved on its own): show the week as it is.
         clearWeekCache()
         setResult(undefined)
+        setDraft(null)
         setReload((n) => n + 1)
-        return
+        return true
       }
       setProposalError({ for: summary, message: error instanceof WeekError ? error.message : "Can't reach the planner." })
+      return false
     } finally {
       setAnswering(null)
     }
   }
+
+  /** Back to edit (or Esc): drop the new plan and reopen the dialog that made it, as it was. */
+  async function backToEdit() {
+    const kept = draft
+    if (!kept || !(await answerProposal(false))) return
+    setResume(kept)
+    if (kept.kind === 'newItem') setAdding(true)
+    else if (kept.kind === 'editItem') setEditing(kept.editing)
+    else if (kept.kind === 'checkIn') setCheckingIn(kept.target)
+    show(draftView(kept))
+  }
+
+  const pageResume = (kinds: Draft['kind'][]) => (resume && kinds.includes(resume.kind) ? resume : null)
+  const clearResume = useCallback(() => setResume(null), [])
 
   function go(days: number) {
     goTo(addDays(weekStart, days))
@@ -427,9 +445,11 @@ export default function App() {
         answerProposal(true)
         return true
       case 'discardPlan':
-        // Same as clicking Discard; nothing to discard without a proposal, or while one is being answered.
+        // Same as clicking Back to edit, or Discard when no dialog made the new plan; nothing to do
+        // without a proposal, or while one is being answered.
         if (!proposal || answering) return false
-        answerProposal(false)
+        if (draft) backToEdit()
+        else answerProposal(false)
         return true
       case 'edit':
       case 'delete':
@@ -529,7 +549,18 @@ export default function App() {
       </nav>
       <ShortcutsHelp />
 
-      {view === 'rules' && <RulesPage week={weekStart} onChanged={() => show('week')} />}
+      {view === 'rules' && (
+        <RulesPage
+          week={weekStart}
+          onChanged={(from) => {
+            // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
+            setDraft(from)
+            show('week')
+          }}
+          resume={pageResume(['frame', 'rule'])}
+          onResumed={clearResume}
+        />
+      )}
 
       {view === 'projects' && (
         <ProjectsPage
@@ -538,12 +569,14 @@ export default function App() {
           waiting={waiting}
           adding={addingProject}
           onAdded={() => setAddingProject(false)}
-          onSaved={(week) => {
+          onSaved={(week, from) => {
             // A project change is a new plan: show it on the Week page to accept or discard.
             setAddingProject(false)
-            showSaved(week)
+            showSaved(week, from)
             show('week')
           }}
+          resume={pageResume(['project'])}
+          onResumed={clearResume}
         />
       )}
 
@@ -552,7 +585,9 @@ export default function App() {
           checkIns={checkIns}
           reload={reload}
           onSaved={() => {
-            // Any change can add or settle check-ins.
+            // Any change can add or settle check-ins. A plan proposed here came from no dialog on the
+            // Week page, so it gets Discard, not Back to edit.
+            setDraft(null)
             lastPending.current = null
             refreshCheckIns()
           }}
@@ -567,11 +602,13 @@ export default function App() {
           frames={state.week.frames}
           slotMin={state.week.slot_min}
           start={addStart ?? undefined}
+          draft={resume?.kind === 'newItem' ? resume.form : undefined}
           onClose={() => {
             setAdding(false)
             setAddStart(null)
+            setResume(null)
           }}
-          onSaved={showSaved}
+          onSaved={(week, form) => showSaved(week, { kind: 'newItem', form })}
         />
       )}
 
@@ -583,8 +620,12 @@ export default function App() {
           weekStart={weekStart}
           frames={state.week.frames}
           slotMin={state.week.slot_min}
-          onClose={() => setCheckingIn(null)}
-          onSaved={showSaved}
+          draft={resume?.kind === 'checkIn' ? resume : undefined}
+          onClose={() => {
+            setCheckingIn(null)
+            setResume(null)
+          }}
+          onSaved={(week, sent) => showSaved(week, { kind: 'checkIn', target: checkingIn, ...sent })}
         />
       )}
 
@@ -596,9 +637,13 @@ export default function App() {
           frames={state.week.frames}
           slotMin={state.week.slot_min}
           editing={editing}
-          onClose={() => setEditing(null)}
-          onSaved={(week) => {
-            showSaved(week)
+          draft={resume?.kind === 'editItem' ? resume.form : undefined}
+          onClose={() => {
+            setEditing(null)
+            setResume(null)
+          }}
+          onSaved={(week, form) => {
+            showSaved(week, { kind: 'editItem', editing, form })
             // The block it came from may have moved, so focus goes to the grid.
             requestAnimationFrame(() => document.querySelector<HTMLElement>('.week-body')?.focus())
           }}
@@ -620,7 +665,8 @@ export default function App() {
                 answering={answering}
                 onShow={(showProposal) => setCurrentFor(showProposal ? null : proposal.summary)}
                 onAccept={() => answerProposal(true)}
-                onDiscard={() => answerProposal(false)}
+                backToEdit={draft !== null}
+                onDiscard={() => (draft ? backToEdit() : answerProposal(false))}
               />
             )}
             <div className="week-nav">

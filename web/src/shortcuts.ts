@@ -48,7 +48,7 @@ export const SHORTCUTS: { keys: string[]; label: string; where: string }[] = [
   { keys: ['T'], label: 'This week', where: 'Week' },
   { keys: ['S'], label: 'Switch between the current and new plan', where: 'Week, while a change waits' },
   { keys: ['A'], label: 'Accept the new plan', where: 'Week, while the new plan shows' },
-  { keys: ['Esc'], label: 'Discard the new plan', where: 'Week, while a change waits' },
+  { keys: ['Esc'], label: 'Back to edit (or Discard the new plan)', where: 'Week, while a change waits' },
   { keys: ['E'], label: 'Edit the item', where: 'Pointing at a block, or its details' },
   { keys: ['Delete', 'D'], label: 'Delete the item (asks first)', where: 'Pointing at a block, or its details' },
   { keys: ['F'], label: 'New frame', where: 'Frames and rules' },

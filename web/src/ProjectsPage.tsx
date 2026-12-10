@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { listProjects, WeekError, type ProjectOut, type Week } from './api'
+import type { Draft } from './draft'
 import { ProjectDialog } from './ProjectDialog'
 import {
   dueLine,
@@ -8,6 +9,7 @@ import {
   projectStatus,
   STATUS_LABELS,
   subtaskLine,
+  type ProjectForm,
   type ProjectStatus,
 } from './projectForm'
 import { estimateLabel, type DateString } from './time'
@@ -28,17 +30,29 @@ export function ProjectsPage({
   adding,
   onAdded,
   onSaved,
+  resume,
+  onResumed,
 }: {
   week: DateString // the week a change returns, where its new plan shows
   timezone: string
   waiting: boolean // a new plan waits on the Week page
   adding: boolean // the top bar's New project was pressed
   onAdded: () => void // the New project dialog closed
-  onSaved: (week: Week) => void
+  onSaved: (week: Week, draft: Draft | null) => void // with the form for Back to edit (null after a delete)
+  resume?: Draft | null // Back to edit: open this project's dialog as it was
+  onResumed?: () => void
 }) {
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' })
   const [openId, setOpenId] = useState<string | null>(null)
   const [editing, setEditing] = useState<ProjectOut | null>(null)
+  // Back to edit: the dialog reopens with the form as it was, for a new project or the one edited.
+  const [resumed, setResumed] = useState<{ editing?: ProjectOut; form: ProjectForm } | null>(() =>
+    resume?.kind === 'project' ? { editing: resume.editing, form: resume.form } : null,
+  )
+
+  useEffect(() => {
+    if (resume) onResumed?.()
+  }, [resume, onResumed])
 
   useEffect(() => {
     let current = true
@@ -169,17 +183,22 @@ export function ProjectsPage({
         )}
       </div>
 
-      {(adding || editing) && (
+      {(adding || editing || resumed) && (
         <ProjectDialog
-          key={editing?.id ?? 'new'}
+          key={resumed ? 'resumed' : (editing?.id ?? 'new')}
           week={week}
           timezone={timezone}
-          editing={editing ?? undefined}
+          editing={resumed ? resumed.editing : (editing ?? undefined)}
+          draft={resumed?.form}
           onClose={() => {
             setEditing(null)
+            setResumed(null)
             onAdded()
           }}
-          onSaved={onSaved}
+          onSaved={(saved, form) => {
+            const shown = resumed ? resumed.editing : (editing ?? undefined)
+            onSaved(saved, form ? { kind: 'project', editing: shown, form } : null)
+          }}
         />
       )}
     </main>
