@@ -6,9 +6,9 @@ Full spec: `docs/PRD.md`. Read it before changing the data model or the solver.
 
 ## Current milestone
 
-Milestone 10: Today view and projects. A Today tab with a daily progress bar and circles that mark sessions done, then projects (an item with subtask items and a deadline) made in the app, with a progress bar per project. The plan is agreed: see Milestone 10 in `docs/PRD.md` and its Dec 9 decision log rows. Built in three steps: the Today view, projects in the API, projects in the page.
+None picked yet. Milestone 10 (Today view and projects) is done; agree the next one with me and add it under Milestones in `docs/PRD.md` first.
 
-Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app), 7 (check-ins and on-miss policies), 8 (preview and accept re-plans: every change shows a new plan with Accept and Discard, except check-in Yes and Skip, which save right away) and 9 (drag to move: a dragged block locks, and "+15 min" on a session still in progress) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
+Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app), 7 (check-ins and on-miss policies), 8 (preview and accept re-plans: every change shows a new plan with Accept and Discard, except check-in Yes and Skip, which save right away), 9 (drag to move: a dragged block locks, and "+15 min" on a session still in progress) and 10 (a Today tab with a daily bar and circles that mark sessions done; projects with subtasks and a bar each; Back to edit from a new plan) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
 
 ## Stack
 
@@ -39,7 +39,7 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 **Web** (`web/`)
 
 - Install dependencies (needs Node.js): `npm install`
-- Week page (start the API first): `npm run dev`, then open http://localhost:5173/?week=<week-start>. Without `?week=` it shows this week. Work frames and rules: http://localhost:5173/?view=rules
+- Week page (start the API first): `npm run dev`, then open http://localhost:5173/?week=<week-start>. Without `?week=` it shows this week. Today: http://localhost:5173/?view=today. Projects: http://localhost:5173/?view=projects. Work frames and rules: http://localhost:5173/?view=rules
 - Run tests: `npm test`
 - Type-check and build: `npm run build`
 - Lint: `npm run lint`
