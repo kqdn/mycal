@@ -2028,3 +2028,191 @@ kbd {
   border: 2px dashed var(--block-done-border);
   border-radius: 50%;
 }
+
+
+/* Projects (DESIGN.md, Projects) */
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--tap);
+  margin: -12px 0 -10px -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.back-link:hover {
+  color: var(--text);
+}
+
+.project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-card {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+button.project-card {
+  cursor: pointer;
+}
+
+button.project-card:hover {
+  background: var(--surface-sunken);
+}
+
+.project-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-head .row-text {
+  gap: 2px;
+}
+
+.status-pill {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.status-pill.at-risk {
+  background: var(--attention-strong);
+  color: var(--accent-contrast);
+}
+
+.status-pill.done {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.project-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.progress-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-progress-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.subtask-row {
+  gap: 12px;
+  padding-right: 14px;
+}
+
+.subtask-text {
+  flex: 1;
+  gap: 2px;
+}
+
+.subtask-row.done .row-title {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.subtask-minutes {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.subtask-row .check-ring,
+.subtask-row .check-done {
+  flex-shrink: 0;
+}
+
+/* The subtask list in the project dialog */
+
+.subtask-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.subtask-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.subtask-inputs .text-input {
+  flex: 1;
+}
+
+.subtask-inputs .estimate-input {
+  flex: 0 0 76px;
+}
+
+.subtask-buttons {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.row-icon-button {
+  width: 32px;
+  height: var(--tap);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-control);
+  background: none;
+  cursor: pointer;
+}
+
+.row-icon-button:hover:not(:disabled) {
+  background: var(--surface-sunken);
+}
+
+.row-icon-button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.add-subtask {
+  align-self: flex-start;
+  margin-top: 8px;
+}

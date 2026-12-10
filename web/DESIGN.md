@@ -37,7 +37,7 @@ Use Inter for everything and Space Grotesk only for page titles. Load both in `i
 
 ## Page layout
 
-- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Today", "Week" and "Frames and rules" (see Today view and Frames and rules), with the "New item" primary button on the right on the Week page. Add "Projects" when it is built.
+- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Today", "Week", "Projects" and "Frames and rules" (see Today view, Projects and Frames and rules), with the "New item" primary button on the right on the Week page and "New project" on the Projects page.
 - **Content:** max-width 1280px, centered, 24px top and bottom padding, 32px side padding, 16px gap between sections.
 - **Title row:** the eyebrow and page title stacked on the left (2px gap). On the right, the previous and next week buttons (icon buttons, see Controls) with 4px between them. The two sides are aligned to their bottom edge.
 
@@ -532,14 +532,34 @@ The prototype's Today screen, adapted from a phone to the desktop page. It shows
 - **Errors:** a failed tick shows the attention banner "Couldn't mark Essay done" with the server's sentence and a close button.
 - **Empty day:** a card with one row, "Nothing planned today."
 
+## Projects (Milestone 10)
+
+The prototype's Project screen, adapted to the desktop page. A project is work split into subtasks that share one deadline.
+
+- **Tab and URL:** "Projects", third in the bar, at `?view=projects`. "New project" (primary button) sits at the right of the top bar, like New item on the Week page.
+- **List:** at most 720px wide, one card per project, soonest due first, 12px apart. Each card is a button (`--surface`, 1px `--border`, radius `--radius-card`, 14px 16px padding, `--surface-sunken` on hover) that opens the project. It shows the title (15px / 600) with "Due Fri, Nov 20, 5:00pm" under it (12px `--text-muted`), a status pill on the right, then the progress row: "1 of 4 subtasks done" (14px / 600) with "1h of 6h" (12px `--text-muted`) on the right, and the progress bar (see Controls), which fills by minutes done of all the work. An at-risk project adds "Some of its work doesn't fit before it's due." in `--attention-text`.
+- **Status pill** (12px / 600, radius `--radius-pill`, 4px 10px padding): "On track" (`--accent-tint`, `--accent` text), "At risk" when some of its work didn't fit before it's due (`--attention-strong`, white text: it needs you), "Done" when every subtask is (`--accent`, white text).
+- **Empty:** a card with one row, "No projects yet. A project is work split into subtasks that share one deadline."
+- **A project:** the title row has an "All projects" back link (13px / 500 `--text-muted`, with a left chevron) as its eyebrow, the project's title, and an "Edit project" secondary button on the right. Then the same card, not clickable, and "Subtasks" (", in order" when In order is on) over a list card, one 56px row per subtask in order: a done check or an empty circle (as on Today, but not buttons), the title (crossed out when done), a line under it, and its length on the right (13px / 600 `--text-muted`), or "30m of 2h" once some is done. The line says "Done", its next session ("Thu 2:00pm", with " · placed by you" when locked), what didn't fit ("1h won't fit before Fri 5pm", in `--attention-text`), or "Not placed yet", with "Due Wed, Nov 18, 12:00pm · " in front for one due before the project.
+- **Dialog:** "New project" or "Edit project", built like the Add item dialog. Primary button "Add" or "Save" ("Planning..."). Fields in order:
+  1. **Title**, placeholder "Lab report".
+  2. **Due**: date and time, as in Add item's "before a deadline". Hint: "Every subtask is planned before this."
+  3. **Subtasks**: one row each, in order: a title input, a 76px estimate input (placeholder "2h"), then three 32px icon buttons: move up, move down, remove. "Add subtask" (secondary, with a plus) adds an empty row. Editing adds the hint "Removing a subtask deletes it. Sessions it already had stay as a record."
+  4. **In order** switch: "Each subtask starts after the one above it ends." Off by default.
+  5. The total, "6h in all", as the summary line.
+  6. Editing: "Delete project" with a confirm step: "Delete Lab report?" / "Its subtasks and their sessions ahead go. Sessions that already happened stay as a record."
+- **Errors:** "Give the project a title.", "Pick a due date and time.", "That deadline has already passed.", "Add at least one subtask.", and under a row, "Give it a title." and "Use a length like 45m or 1h 30m.". A refusal from the server shows in the banner at the top of the body.
+- **Saving:** the whole project goes as one change, so it comes back as one new plan. The page switches to Week, where the compare view shows it to accept or discard. While a new plan waits, New project and Edit project are disabled and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before changing projects."
+- **Elsewhere:** a subtask's details popover adds "Part of Lab report", and its Today row reads "Lab report · 2h". A subtask is changed or deleted alone through its popover like any item.
+
 ## Keyboard shortcuts
 
 Draft by Claude, for Kaden to review. Single keys, no combinations to learn.
 
 | Key | Does | Where |
 | --- | --- | --- |
-| 1 / 2 / 3 | Today tab / Week tab / Frames and rules tab | Anywhere |
-| N | New item | Week page |
+| 1 / 2 / 3 / 4 | Today tab / Week tab / Projects tab / Frames and rules tab | Anywhere |
+| N | New item (New project on the Projects page) | Week page, Projects page |
 | ← or K / → or J | Previous / next week | Week page |
 | T | This week | Week page |
 | S | Switch between the current plan and the new plan, like the plan toggle | Week page, while a proposal waits |

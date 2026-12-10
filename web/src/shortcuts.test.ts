@@ -14,15 +14,21 @@ function press(key: string, changes: Partial<KeyPress> = {}): KeyPress {
 const WEEK: Where = { view: 'week', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
 const RULES: Where = { view: 'rules', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
 const TODAY: Where = { ...RULES, view: 'today' }
+const PROJECTS: Where = { ...RULES, view: 'projects' }
 const POPOVER: Where = { ...WEEK, popoverOpen: true, anyPopoverOpen: true }
 
 const on = (key: string, where: Where = WEEK, changes: Partial<KeyPress> = {}) => shortcutFor(press(key, changes), where)
 
 describe('shortcutFor', () => {
-  it('switches tabs with 1, 2 and 3 from any page', () => {
+  it('switches tabs with 1 to 4 from any page', () => {
     expect(on('1', RULES)).toEqual({ type: 'tab', view: 'today' })
     expect(on('2', TODAY)).toEqual({ type: 'tab', view: 'week' })
-    expect(on('3', WEEK)).toEqual({ type: 'tab', view: 'rules' })
+    expect(on('3', WEEK)).toEqual({ type: 'tab', view: 'projects' })
+    expect(on('4', PROJECTS)).toEqual({ type: 'tab', view: 'rules' })
+  })
+
+  it('adds a project with N on the Projects page', () => {
+    expect(on('n', PROJECTS)).toEqual({ type: 'newProject' })
   })
 
   it("keeps the Week and Frames and rules keys off the Today page", () => {
@@ -125,6 +131,6 @@ describe('isTyping', () => {
 describe('SHORTCUTS', () => {
   it('lists every key shortcutFor knows', () => {
     const listed = SHORTCUTS.flatMap((s) => s.keys).map((k) => k.toLowerCase())
-    expect(listed).toEqual(expect.arrayContaining(['1', '2', '3', 'n', '←', 'k', '→', 'j', 't', 'e', 'delete', 'd', 'f', 'r', '?']))
+    expect(listed).toEqual(expect.arrayContaining(['1', '2', '3', '4', 'n', '←', 'k', '→', 'j', 't', 'e', 'delete', 'd', 'f', 'r', '?']))
   })
 })

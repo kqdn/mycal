@@ -98,5 +98,6 @@ describe('a row', () => {
     expect(rowSub(block({ fixed: true }))).toBe('Fixed')
     expect(rowSub(block({ status: 'partial', done_min: 30 }))).toBe('Partly done: 30m of 1h')
     expect(rowSub(block({ status: 'missed' }))).toBe('Missed')
+    expect(rowSub(block({ project_title: 'Lab report' }))).toBe('Lab report · 1h')
   })
 })

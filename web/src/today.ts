@@ -72,7 +72,10 @@ export function rowState(block: Block, now: string): RowState {
   }
 }
 
-/** The row's second line: "Fixed", "Session 2 of 4 · 1h", "Partly done: 30m of 1h", "Missed". */
+/**
+ * The row's second line: "Fixed", "Session 2 of 4 · 1h", "Partly done: 30m of 1h", "Missed", with a
+ * subtask's project in front: "Lab report · 2h".
+ */
 export function rowSub(block: Block): string {
   const length = estimateLabel(lengthMin(block))
   switch (block.status) {
@@ -84,7 +87,8 @@ export function rowSub(block: Block): string {
       return 'No answer'
   }
   if (block.fixed) return 'Fixed'
-  return block.sessions > 1 ? `Session ${block.session} of ${block.sessions} · ${length}` : length
+  const work = block.sessions > 1 ? `Session ${block.session} of ${block.sessions} · ${length}` : length
+  return block.project_title ? `${block.project_title} · ${work}` : work
 }
 
 /** Why a circle can't be ticked yet, for its tooltip. */

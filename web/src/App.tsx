@@ -32,6 +32,7 @@ import { changedBlocks, otherSpot, proposalChanges, shownWeek } from './proposal
 import { ChangesCard, CompareControls } from './ProposalBanner'
 import { MoveChoice } from './MoveChoice'
 import { formFromSeries, toSeriesRequest } from './repeatForm'
+import { ProjectsPage } from './ProjectsPage'
 import { RulesPage } from './RulesPage'
 import { TodayPage } from './TodayPage'
 import { ShortcutsHelp } from './ShortcutsHelp'
@@ -43,7 +44,7 @@ import { WeekGrid, type Compare } from './WeekGrid'
 type Problem = { title: string; body: string }
 type Result = { status: 'error'; problem: Problem } | { status: 'ready'; week: Week }
 type State = { status: 'loading' } | Result
-type View = 'today' | 'week' | 'rules'
+type View = 'today' | 'week' | 'projects' | 'rules'
 
 /** The week in the URL (?week=2026-11-16), or this week's Monday. */
 function weekFromUrl(): DateString {
@@ -51,10 +52,10 @@ function weekFromUrl(): DateString {
   return param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? mondayOf(param) : mondayOf(today())
 }
 
-/** The page in the URL: ?view=today is Today, ?view=rules Frames and rules, anything else the week. */
+/** The page in the URL: ?view=today, projects or rules, anything else the week. */
 function viewFromUrl(): View {
   const param = new URLSearchParams(window.location.search).get('view')
-  return param === 'today' || param === 'rules' ? param : 'week'
+  return param === 'today' || param === 'projects' || param === 'rules' ? param : 'week'
 }
 
 function urlFor(view: View, weekStart: DateString): string {
@@ -67,6 +68,7 @@ export default function App() {
   // Each result remembers which week it is for; a newer week shows as loading.
   const [result, setResult] = useState<{ for: DateString } & Result>()
   const [adding, setAdding] = useState(false)
+  const [addingProject, setAddingProject] = useState(false)
   // The New item form a click on an empty slot starts from (its day and time); null for an empty one.
   const [addStart, setAddStart] = useState<ItemForm | null>(null)
   const [reload, setReload] = useState(0) // bump to fetch the viewed week again
@@ -195,7 +197,7 @@ export default function App() {
       clearWeekCache()
       setResult(undefined)
       setReload((n) => n + 1)
-    } else if (view === 'week' && lastView.current === 'today') {
+    } else if (view === 'week' && (lastView.current === 'today' || lastView.current === 'projects')) {
       setResult(undefined)
       setReload((n) => n + 1)
     }
@@ -404,6 +406,10 @@ export default function App() {
         if (state.status !== 'ready' || waiting) return false
         setAdding(true)
         return true
+      case 'newProject':
+        if (waiting) return false
+        setAddingProject(true)
+        return true
       case 'moveWeek':
         go(action.days)
         return true
@@ -485,6 +491,7 @@ export default function App() {
       <nav className="top-bar" aria-label="Main">
         {tab('today', 'Today')}
         {tab('week', 'Week')}
+        {tab('projects', 'Projects')}
         {tab('rules', 'Frames and rules')}
         <div className="top-bar-actions">
           <button
@@ -496,6 +503,17 @@ export default function App() {
           >
             ?
           </button>
+          {view === 'projects' && (
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => setAddingProject(true)}
+              disabled={waiting}
+              title={waiting ? 'Accept or Discard the proposed change first' : undefined}
+            >
+              New project
+            </button>
+          )}
           {view === 'week' && (
             <button
               type="button"
@@ -512,6 +530,22 @@ export default function App() {
       <ShortcutsHelp />
 
       {view === 'rules' && <RulesPage week={weekStart} onChanged={() => show('week')} />}
+
+      {view === 'projects' && (
+        <ProjectsPage
+          week={weekStart}
+          timezone={state.status === 'ready' ? state.week.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone}
+          waiting={waiting}
+          adding={addingProject}
+          onAdded={() => setAddingProject(false)}
+          onSaved={(week) => {
+            // A project change is a new plan: show it on the Week page to accept or discard.
+            setAddingProject(false)
+            showSaved(week)
+            show('week')
+          }}
+        />
+      )}
 
       {view === 'today' && (
         <TodayPage

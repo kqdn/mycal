@@ -24,6 +24,8 @@ export interface Block {
   series_id: string | null // set on an occurrence of a stored series
   occurrence_date?: DateString | null // an occurrence's date, so two of one series can be told apart
   due?: string | null // a "before a deadline" item's deadline (UTC ISO)
+  project_id?: string | null // the project a subtask belongs to (Milestone 10)
+  project_title?: string | null
   // Check-ins (Milestone 7)
   checkable: boolean
   status: BlockStatus
@@ -477,4 +479,70 @@ export async function discardProposal(week: DateString): Promise<Week> {
 /** Accept that an "N times a week" item gets fewer sessions, hiding its banner. */
 export async function acceptShortfall(itemId: string, week: DateString): Promise<Week> {
   return sendForWeek(`/api/shortfalls/${itemId}/accept?week=${week}`, 'POST')
+}
+
+// Projects (Milestone 10). A change comes back as a new plan to accept on the Week page.
+
+/** A subtask in GET /api/projects. */
+export interface SubtaskOut {
+  id: string
+  title: string
+  estimate_min: number // its whole work
+  done_min: number
+  done: boolean
+  deadline: string // UTC ISO
+  own_deadline: boolean // due before the project is
+  next_start: string | null // its next session that hasn't ended
+  next_end: string | null
+  locked: boolean // that session was placed by hand
+  left_over: string | null // "1h won't fit before Fri 5pm"
+}
+
+/** GET /api/projects: a project with its subtasks in order and its progress. */
+export interface ProjectOut {
+  id: string
+  title: string
+  deadline: string // UTC ISO
+  deadline_date: DateString // local, for the dialog
+  deadline_time: string // "HH:MM:SS"
+  in_order: boolean
+  subtasks: SubtaskOut[]
+  done_count: number
+  done_min: number
+  total_min: number
+  at_risk: boolean
+}
+
+/** A subtask in a project request: an existing one by id, or a new one. */
+export interface SubtaskRequest {
+  id?: string
+  title: string
+  estimate_min: number | null
+}
+
+/** POST /api/projects and PUT /api/projects/{id}: the whole project, its subtasks in order. */
+export interface ProjectRequest {
+  title: string
+  deadline_date: DateString
+  deadline_time: string
+  in_order: boolean
+  subtasks: SubtaskRequest[]
+}
+
+export async function listProjects(): Promise<ProjectOut[]> {
+  const response = await fetch('/api/projects')
+  if (!response.ok) throw await failure(response)
+  return response.json()
+}
+
+export async function addProject(request: ProjectRequest, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/projects?week=${week}`, 'POST', proposed(request))
+}
+
+export async function updateProject(projectId: string, request: ProjectRequest, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/projects/${projectId}?week=${week}`, 'PUT', proposed(request))
+}
+
+export async function deleteProject(projectId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/projects/${projectId}?week=${week}&propose=true`, 'DELETE')
 }
