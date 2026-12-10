@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -242,6 +243,25 @@ def test_more_time_may_run_into_a_fixed_event(client: TestClient, monkeypatch: p
     assert response.status_code == 200, response.text
     dentist = next(o for o in response.json()["blocks"] if o["title"] == "Dentist")
     assert [b["id"], dentist["id"]] in response.json()["overlaps"]
+
+
+def _block_out(start_hour: int, end_hour: int, status: str = "planned", deleted: bool = False) -> api.BlockOut:
+    day = datetime(2026, 11, 18, tzinfo=UTC)
+    return api.BlockOut(
+        id=uuid4(), item_id=uuid4(), title="Lecture", start=day + timedelta(hours=start_hour),
+        end=day + timedelta(hours=end_hour), fixed=True, session=1, sessions=1, placed_min=0,
+        estimate_min=None, editable=True, status=status, deleted=deleted,
+    )
+
+
+def test_only_planned_blocks_are_flagged_as_overlapping() -> None:
+    a, b = _block_out(17, 19), _block_out(18, 20)
+    assert api._overlaps([a, b]) == [(a.id, b.id)]  # two events still ahead: a double booking
+
+    # Anything already checked in, or a kept session of a deleted item, is history, not a clash.
+    for status in ("done", "partial", "missed", "unanswered"):
+        assert api._overlaps([_block_out(17, 19, status), _block_out(18, 20)]) == [], status
+    assert api._overlaps([_block_out(17, 19, deleted=True), _block_out(18, 20)]) == []
 
 
 def test_a_session_without_check_ins_gets_more_time_only_while_it_runs(

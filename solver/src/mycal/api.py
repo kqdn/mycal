@@ -2769,8 +2769,15 @@ def _changed_blocks(proposal: Proposal, week_start: date, timezone: str) -> int:
 
 
 def _overlaps(blocks: list[BlockOut]) -> list[tuple[UUID, UUID]]:
-    """Block pairs that overlap, earlier first. Only fixed events can (double booking)."""
-    ordered = sorted(blocks, key=lambda b: (b.start, b.end, str(b.id)))
+    """Block pairs that overlap, earlier first. Only fixed events can (double booking).
+
+    Only blocks still planned count. A session already checked in (done, partly
+    done, missed, unanswered, rescheduled or skipped) or kept as a record of a
+    deleted item is history, so its overlap isn't flagged: an early Yes, for
+    one, moves a session to end now, which can run over the one before it.
+    """
+    live = [b for b in blocks if b.status == BlockStatus.PLANNED.value and not b.deleted]
+    ordered = sorted(live, key=lambda b: (b.start, b.end, str(b.id)))
     pairs: list[tuple[UUID, UUID]] = []
     for i, a in enumerate(ordered):
         for b in ordered[i + 1 :]:
