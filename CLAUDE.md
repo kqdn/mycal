@@ -6,9 +6,9 @@ Full spec: `docs/PRD.md`. Read it before changing the data model or the solver.
 
 ## Current milestone
 
-Milestone 8: preview and accept re-plans. Every change makes a proposed plan that the week shows with Accept and Discard, instead of saving one. See Milestones in `docs/PRD.md`. Not planned in detail yet: show a short plan first. Until it's done, changes keep re-planning and saving right away. Milestone 9, dragging blocks to move them, builds on it.
+None planned yet. Milestones 1 to 9 are done; pick the next step with me from the open questions in `docs/PRD.md`, and plan it with me first.
 
-Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app) and 7 (check-ins and on-miss policies) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
+Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app), 7 (check-ins and on-miss policies), 8 (preview and accept re-plans: every change shows a new plan with Accept and Discard, except check-in Yes and Skip, which save right away) and 9 (drag to move: a dragged block locks, and "+15 min" on a session still in progress) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
 
 ## Stack
 

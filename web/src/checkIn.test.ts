@@ -6,9 +6,11 @@ import {
   bannerTitle,
   blockKind,
   canCheckIn,
+  canExtend,
   checkInLine,
   checkInRequest,
   emptyCheckIn,
+  extendLabel,
   graceLine,
   missTile,
   previewRequest,
@@ -53,6 +55,7 @@ function block(changes: Partial<Block>): Block {
     history: false,
     kept: 0,
     deleted: false,
+    locked: false,
     on_miss: 'reschedule',
     ...changes,
   }
@@ -156,7 +159,7 @@ describe('the check-in dialog tile', () => {
       id: 'c1', source: null, editable: true, series_id: null, week_start: '2026-11-16', title: 'Catch up: Lecture',
       preset: 'before_deadline', day: null, start_time: null, end_time: null, weekdays: null,
       deadline_date: '2026-11-19', deadline_time: '11:00:00', estimate_min: 45, max_chunk_min: null,
-      one_block_per_day: false, session_min: null, checkable: true, on_miss: 'reschedule',
+      one_block_per_day: false, keep_length: false, session_min: null, checkable: true, on_miss: 'reschedule',
     },
   }
 
@@ -190,5 +193,38 @@ describe('the check-in dialog tile', () => {
       'No answer by 2:00pm counts as missed. You can change it later.',
     )
     expect(graceLine({ ...ESSAY, status: 'done' }, 'America/Los_Angeles', AFTER)).toBeNull()
+  })
+})
+
+describe('+15 min', () => {
+  const session = block({ fixed: false, start: '2026-11-17T22:00:00Z', end: '2026-11-17T23:00:00Z' })
+  const during = '2026-11-17T22:30:00Z'
+  const after = '2026-11-17T23:10:00Z'
+
+  it('is offered on a work session that started and has no answer yet, running or just ended', () => {
+    expect([canExtend(session, during), canExtend(session, after)]).toEqual([true, true])
+  })
+
+  it('is offered on a session without check-ins only while it runs, since it never gets an answer', () => {
+    const plain = { ...session, checkable: false }
+    expect([canExtend(plain, during), canExtend(plain, after)]).toEqual([true, false])
+  })
+
+  it('is offered on a running fixed event too, where it moves the end', () => {
+    const lecture: Block = { ...session, fixed: true }
+    expect(canExtend(lecture, during)).toBe(true)
+  })
+
+  it('is offered before it starts too', () => {
+    expect(canExtend(session, '2026-11-17T21:00:00Z')).toBe(true)
+  })
+
+  it('is not offered once answered, or on kept records', () => {
+    expect(canExtend({ ...session, status: 'done' }, after)).toBe(false)
+    expect(canExtend({ ...session, deleted: true }, during)).toBe(false)
+  })
+
+  it('names one slot of the slot setting', () => {
+    expect([extendLabel(15), extendLabel(30), extendLabel(60)]).toEqual(['+15 min', '+30 min', '+1h'])
   })
 })

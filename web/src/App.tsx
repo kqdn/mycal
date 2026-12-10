@@ -1,29 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  acceptProposal,
   clearWeekCache,
   deleteItem,
   deleteSeries,
+  discardProposal,
   getItem,
   getSeries,
   listCheckIns,
   loadWeek,
+  extendBlock,
+  moveBlock,
   peekWeek,
+  splitSeries,
+  unlockBlock,
+  updateItem,
   WeekError,
+  type Block,
   type CheckIn,
   type Week,
 } from './api'
 import { CheckInDialog } from './CheckInDialog'
+import { movedEvent, movedSeries } from './drag'
 import { bannerTitle, pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
 import { weekAfterDelete, whenLine } from './itemDetails'
-import { formAt, formFrom, type ItemForm } from './itemForm'
+import { formAt, formFrom, toRequest, type ItemForm } from './itemForm'
 import { ItemPopover, type PopoverTarget, type Scope } from './ItemPopover'
 import { NewItemDialog } from './NewItemDialog'
-import { formFromSeries } from './repeatForm'
+import { changedBlocks, otherSpot, proposalChanges, shownWeek } from './proposal'
+import { ChangesCard, CompareControls } from './ProposalBanner'
+import { MoveChoice } from './MoveChoice'
+import { formFromSeries, toSeriesRequest } from './repeatForm'
 import { RulesPage } from './RulesPage'
 import { ShortcutsHelp } from './ShortcutsHelp'
-import { addDays, estimateLabel, mondayOf, today, weekTitle, type DateString } from './time'
+import { scrollMinuteFor } from './layout'
+import { addDays, estimateLabel, mondayOf, today, toLocal, weekTitle, type DateString } from './time'
 import { HELP_ID, pointedBlock, toggleHelp, useShortcuts } from './useShortcuts'
-import { WeekGrid } from './WeekGrid'
+import { WeekGrid, type Compare } from './WeekGrid'
 
 type Problem = { title: string; body: string }
 type Result = { status: 'error'; problem: Problem } | { status: 'ready'; week: Week }
@@ -60,6 +73,13 @@ export default function App() {
   const [pending, setPending] = useState<Set<string>>(new Set())
   const [deleteErrors, setDeleteErrors] = useState<Record<string, string>>({})
   const [pageProblem, setPageProblem] = useState<Problem | null>(null)
+  // A repeating fixed event was dropped: which dates move (Milestone 9).
+  const [moveChoice, setMoveChoice] = useState<{
+    block: Block
+    anchor: DOMRect
+    pick: (scope: 'one' | 'following') => void
+    cancel: () => void
+  } | null>(null)
   // Editing: the item being loaded for the dialog, why that failed, and the dialog's starting point.
   const [opening, setOpening] = useState<string | null>(null)
   const [openError, setOpenError] = useState<{ itemId: string; message: string } | null>(null)
@@ -74,6 +94,15 @@ export default function App() {
   // Check-ins (Milestone 7): the pending list, refreshed every minute, and the one being answered.
   const [checkIns, setCheckIns] = useState<CheckIn[]>([])
   const [checkingIn, setCheckingIn] = useState<CheckInTarget | null>(null)
+  // The compare view (Milestone 8). Each is kept with the proposal (by its summary) it was for, so a new
+  // proposal starts on its own version of the week with no old error: Current plan picked, Accept or
+  // Discard failing, and a notice dismissed (by the week response that carried it).
+  const [currentFor, setCurrentFor] = useState<string | null>(null)
+  const [answering, setAnswering] = useState<'accept' | 'discard' | null>(null)
+  const [proposalError, setProposalError] = useState<{ for: string; message: string } | null>(null)
+  const [dismissedNotice, setDismissedNotice] = useState<Week | null>(null)
+  const [selectedChange, setSelectedChange] = useState<{ for: string; blockId: string } | null>(null)
+  const [reveal, setReveal] = useState(0) // bumped by a change tile, so the grid scrolls to it
   const lastPending = useRef<string | null>(null)
   const refreshCheckIns = useCallback(() => {
     listCheckIns()
@@ -111,6 +140,39 @@ export default function App() {
     : result && result.for === weekStart
       ? result
       : { status: 'loading' }
+  const proposal = state.status === 'ready' ? (state.week.proposal ?? null) : null
+  const waiting = proposal !== null
+  const showCurrent = proposal !== null && currentFor === proposal.summary
+  // What the grid and Unscheduled show: the proposal's version of the week unless Current plan is picked.
+  const shown = state.status === 'ready' ? shownWeek(state.week, !showCurrent) : null
+  // The grid scrolls to what the proposal changes, the same spot in both plans.
+  const focusMinute =
+    state.status === 'ready' && proposal
+      ? scrollMinuteFor(changedBlocks(state.week), state.week.week_start, state.week.timezone)
+      : null
+  const focus = proposal && focusMinute !== null ? { key: proposal.summary, minute: focusMinute } : null
+  // What the proposal changes in this week, the selected change (a tile or a changed block), and what the grid draws for them.
+  const changes = state.status === 'ready' && proposal ? proposalChanges(state.week.blocks, proposal.blocks, state.week.timezone) : []
+  const selected = proposal && selectedChange?.for === proposal.summary ? selectedChange.blockId : null
+  const selectChange = (blockId: string) =>
+    proposal && setSelectedChange(selected === blockId ? null : { for: proposal.summary, blockId })
+  const selectedRow = changes.find((c) => c.blockId === selected) ?? null
+  const compare: Compare | null = proposal
+    ? {
+        tags: new Map(
+          changes.flatMap((c) => {
+            const text = showCurrent ? c.tagCurrent : c.tagProposal
+            return text === null ? [] : [[c.blockId, { text, arrow: c.arrow }] as const]
+          }),
+        ),
+        selected,
+        other: selectedRow ? otherSpot(selectedRow, !showCurrent) : null,
+        onSelect: selectChange,
+        reveal,
+      }
+    : null
+  // Something the server says once, like "the proposed change was dropped", until dismissed.
+  const notice = state.status === 'ready' && state.week !== dismissedNotice ? (state.week.notice ?? null) : null
 
   useEffect(() => {
     const onPop = () => {
@@ -231,11 +293,84 @@ export default function App() {
     }
   }
 
+  /**
+   * A block was dropped at `start` (Milestone 9). A session moves and locks. A fixed event changes its
+   * item's time through the usual edit; a repeating one asks first, "This event only" or "This and following".
+   * Resolves once it's done or cancelled, so the grid keeps its outline until then.
+   */
+  function moveTo(block: Block, start: string, timezone: string): Promise<void> {
+    if (!block.fixed) return changeBlock(() => moveBlock(block.id, start, weekStart), `Couldn't move ${block.title}`)
+    const failed = `Couldn't move ${block.title}`
+    // A started occurrence moves alone: This and following only rebuilds dates that haven't started.
+    const started = Date.parse(block.start) <= Date.now()
+    if (!block.series_id || started) return changeBlock(() => moveEvent(block, start, timezone, 'one'), failed)
+    const anchor = document.querySelector('.drag-ghost')?.getBoundingClientRect() ?? new DOMRect()
+    return new Promise((resolve) => {
+      setMoveChoice({
+        block,
+        anchor,
+        pick: (scope) => {
+          setMoveChoice(null)
+          changeBlock(() => moveEvent(block, start, timezone, scope), failed).finally(resolve)
+        },
+        cancel: () => {
+          setMoveChoice(null)
+          resolve()
+        },
+      })
+    })
+  }
+
+  /** The edit that puts a fixed event at `start`, keeping its length: this date only, or it and the later dates. */
+  async function moveEvent(block: Block, start: string, timezone: string, scope: 'one' | 'following'): Promise<Week> {
+    const end = new Date(Date.parse(start) + Date.parse(block.end) - Date.parse(block.start)).toISOString()
+    const [from, to] = [toLocal(start, timezone), toLocal(end, timezone)]
+    if (scope === 'following' && block.series_id) {
+      const series = await getSeries(block.series_id)
+      const date = block.occurrence_date ?? toLocal(block.start, timezone).date
+      const form = movedSeries(formFromSeries(series, today()), date, from, to)
+      // From the earlier of its date and where it was dropped, so a drop to an earlier day is included.
+      const fromDate = from.date < date ? from.date : date
+      return splitSeries(series.id, fromDate, toSeriesRequest(form, weekStart), weekStart)
+    }
+    const item = await getItem(block.item_id)
+    return updateItem(item.id, toRequest(movedEvent(formFrom(item, today()), from, to), mondayOf(from.date)), weekStart)
+  }
+
+  /** Move, unlock or add time to a session by hand (Milestone 9). Shows the saved week or the new plan that comes back. */
+  async function changeBlock(change: () => Promise<Week>, failed: string) {
+    try {
+      showSaved(await change())
+    } catch (error) {
+      setPageProblem({ title: failed, body: error instanceof WeekError ? error.message : "Can't reach the planner." })
+    }
+  }
+
   function showSaved(week: Week) {
     setResult({ for: weekStart, status: 'ready', week })
     // Any change can add or settle check-ins; this week is already fresh, so don't reload it.
     lastPending.current = null
     refreshCheckIns()
+  }
+
+  async function answerProposal(accept: boolean) {
+    const summary = proposal?.summary ?? ''
+    setAnswering(accept ? 'accept' : 'discard')
+    setProposalError(null)
+    try {
+      showSaved(accept ? await acceptProposal(weekStart) : await discardProposal(weekStart))
+    } catch (error) {
+      if (error instanceof WeekError && error.kind === 'missing') {
+        // Nothing waits any more (say, a check-in saved on its own): show the week as it is.
+        clearWeekCache()
+        setResult(undefined)
+        setReload((n) => n + 1)
+        return
+      }
+      setProposalError({ for: summary, message: error instanceof WeekError ? error.message : "Can't reach the planner." })
+    } finally {
+      setAnswering(null)
+    }
   }
 
   function go(days: number) {
@@ -259,7 +394,7 @@ export default function App() {
         toggleHelp()
         return true
       case 'newItem':
-        if (state.status !== 'ready') return false
+        if (state.status !== 'ready' || waiting) return false
         setAdding(true)
         return true
       case 'moveWeek':
@@ -268,9 +403,24 @@ export default function App() {
       case 'thisWeek':
         goTo(mondayOf(today()))
         return true
+      case 'switchPlan':
+        // Same as clicking the plan toggle; nothing to switch without a proposal.
+        if (!proposal) return false
+        setCurrentFor(showCurrent ? null : proposal.summary)
+        return true
+      case 'acceptPlan':
+        // Same as clicking Accept, which only works while the new plan is on screen, so A saves what you see.
+        if (!proposal || answering || showCurrent) return false
+        answerProposal(true)
+        return true
+      case 'discardPlan':
+        // Same as clicking Discard; nothing to discard without a proposal, or while one is being answered.
+        if (!proposal || answering) return false
+        answerProposal(false)
+        return true
       case 'edit':
       case 'delete':
-        return actOnPointedBlock(action.type)
+        return !waiting && actOnPointedBlock(action.type)
       default:
         return false
     }
@@ -343,7 +493,8 @@ export default function App() {
               type="button"
               className="primary-button"
               onClick={() => setAdding(true)}
-              disabled={state.status !== 'ready'}
+              disabled={state.status !== 'ready' || waiting}
+              title={waiting ? 'Accept or Discard the proposed change first' : undefined}
             >
               New item
             </button>
@@ -352,7 +503,7 @@ export default function App() {
       </nav>
       <ShortcutsHelp />
 
-      {view === 'rules' && <RulesPage week={weekStart} />}
+      {view === 'rules' && <RulesPage week={weekStart} onChanged={() => show('week')} />}
 
       {view === 'week' && adding && state.status === 'ready' && (
         <NewItemDialog
@@ -403,9 +554,20 @@ export default function App() {
         <main className="content">
           <div className="title-row">
             <div className="title-block">
-              <span className="eyebrow">Your week</span>
+              <span className="eyebrow">
+                {proposal ? (showCurrent ? 'Your current plan' : `Previewing: ${proposal.summary}`) : 'Your week'}
+              </span>
               <h1 className="page-title">{weekTitle(weekStart)}</h1>
             </div>
+            {proposal && (
+              <CompareControls
+                showProposal={!showCurrent}
+                answering={answering}
+                onShow={(showProposal) => setCurrentFor(showProposal ? null : proposal.summary)}
+                onAccept={() => answerProposal(true)}
+                onDiscard={() => answerProposal(false)}
+              />
+            )}
             <div className="week-nav">
               <button type="button" className="icon-button" onClick={() => go(-7)} aria-label="Previous week">
                 <Chevron direction="left" />
@@ -417,6 +579,9 @@ export default function App() {
           </div>
 
           {pageProblem && <Banner {...pageProblem} onDismiss={() => setPageProblem(null)} />}
+          {notice && state.status === 'ready' && (
+            <Banner title="Proposed change dropped" body={notice} onDismiss={() => setDismissedNotice(state.week)} />
+          )}
           {state.status === 'ready' && checkIns.length > 0 && (
             <section className="banner check-in-banner" aria-labelledby="check-in-banner-title">
               <p className="banner-title" id="check-in-banner-title">
@@ -432,7 +597,13 @@ export default function App() {
                         {checkIn.status !== 'planned' && ' · Waiting for your choice'}
                       </span>
                     </div>
-                    <button type="button" className="secondary-button" onClick={() => setCheckingIn(checkIn)}>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={waiting}
+                      title={waiting ? 'Accept or Discard the proposed change first' : undefined}
+                      onClick={() => setCheckingIn(checkIn)}
+                    >
                       Check in
                     </button>
                   </li>
@@ -442,30 +613,53 @@ export default function App() {
           )}
           {state.status === 'loading' && <p className="loading">Loading...</p>}
           {state.status === 'error' && <Banner {...state.problem} />}
-          {state.status === 'ready' && !state.week.feasible && (
-            <Banner
-              title="This week can't be planned"
-              body="Some item's sessions don't fit its days, times, deadline or rules. Open it and give it more room or a smaller estimate."
+          {state.status === 'ready' && proposal && (
+            <ChangesCard
+              proposal={proposal}
+              changes={changes}
+              showProposal={!showCurrent}
+              selected={selected}
+              error={proposalError?.for === proposal.summary ? proposalError.message : null}
+              onSelect={(blockId) => {
+                selectChange(blockId)
+                setReveal((n) => n + 1)
+              }}
+              onShowWeek={goTo}
             />
           )}
-          {state.status === 'ready' && state.week.feasible && (
+          {state.status === 'ready' && (
             <>
               <WeekGrid
-                week={state.week}
+                week={shown ?? state.week}
+                focus={focus}
+                compare={compare}
                 onOpen={(block, opener) => setOpen({ kind: 'block', itemId: block.item_id, title: block.title, block, opener })}
-                onAdd={(date, minutes, lengthMin) => {
-                  setOpen(null)
-                  setAddStart(formAt(date, minutes, lengthMin, weekStart, today()))
-                  setAdding(true)
-                }}
+                onAdd={
+                  waiting
+                    ? undefined
+                    : (date, minutes, lengthMin) => {
+                        setOpen(null)
+                        setAddStart(formAt(date, minutes, lengthMin, weekStart, today()))
+                        setAdding(true)
+                      }
+                }
+                onMove={
+                  waiting
+                    ? undefined
+                    : (block, start) => {
+                        setOpen(null)
+                        return moveTo(block, start, state.week.timezone)
+                      }
+                }
+                moveBlocked={waiting ? 'Answer the new plan first (A or Esc)' : undefined}
               />
-              {state.week.unscheduled.length > 0 && (
+              {(shown ?? state.week).unscheduled.length > 0 && (
                 <section aria-labelledby="unscheduled-label">
                   <h2 id="unscheduled-label" className="section-label">
                     Unscheduled
                   </h2>
                   <ul className="list-card">
-                    {state.week.unscheduled.map((item) => (
+                    {(shown ?? state.week).unscheduled.map((item) => (
                       <li key={item.id} className="list-row">
                         <div className="row-text">
                           <span className="row-title">{item.title}</span>
@@ -503,8 +697,10 @@ export default function App() {
           key={open.kind === 'block' ? open.block.id : open.itemId}
           target={open}
           timezone={state.week.timezone}
+          slotMin={state.week.slot_min}
           repeat={state.week.series.find((r) => r.id === seriesOf(open)) ?? null}
           deleting={pending.has(open.itemId)}
+          waiting={waiting}
           error={deleteErrors[open.itemId] ?? null}
           opening={opening === open.itemId}
           openError={openError?.itemId === open.itemId ? openError.message : null}
@@ -514,7 +710,24 @@ export default function App() {
             setOpen(null)
             setCheckingIn(targetFromBlock(block))
           }}
+          onExtend={(block) => {
+            setOpen(null)
+            changeBlock(() => extendBlock(block.id, weekStart), `Couldn't add time to ${block.title}`)
+          }}
+          onUnlock={(block) => {
+            setOpen(null)
+            changeBlock(() => unlockBlock(block.id, weekStart), `Couldn't unlock ${block.title}`)
+          }}
           onClose={closePopover}
+        />
+      )}
+
+      {moveChoice && (
+        <MoveChoice
+          title={moveChoice.block.title}
+          anchor={moveChoice.anchor}
+          onPick={moveChoice.pick}
+          onCancel={moveChoice.cancel}
         />
       )}
     </>

@@ -112,6 +112,21 @@ export function awaitsCheckIn(block: Pick<Block, 'checkable' | 'status' | 'end'>
   return block.checkable && block.status === 'planned' && Date.parse(block.end) <= Date.parse(now)
 }
 
+/**
+ * Whether the popover offers "+15 min" (Milestone 9): a session or fixed event with no answer yet, before
+ * it starts or while it runs. One without check-ins never gets an answer, so not once it ends; a checkable
+ * one also after it ends, until it's checked in. On a fixed event it moves the end later.
+ */
+export function canExtend(block: Pick<Block, 'deleted' | 'status' | 'start' | 'end' | 'checkable'>, now: string): boolean {
+  const open = block.checkable || Date.parse(now) < Date.parse(block.end)
+  return !block.deleted && block.status === 'planned' && open
+}
+
+/** The "+15 min" button's label for the slot setting: "+15 min", "+30 min", "+1h". */
+export function extendLabel(slotMin: number): string {
+  return slotMin < 60 ? `+${slotMin} min` : `+${estimateLabel(slotMin)}`
+}
+
 /** Whether the popover offers a check-in: a checkable block that has started. */
 export function canCheckIn(block: Pick<Block, 'checkable' | 'start'>, now: string): boolean {
   return block.checkable && Date.parse(block.start) <= Date.parse(now)
