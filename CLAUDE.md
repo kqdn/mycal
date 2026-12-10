@@ -44,7 +44,7 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 - Run tests: `npm test`
 - Type-check and build: `npm run build`
 - Lint: `npm run lint`
-- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY`, see `web/.env.example`; log in once with `npx wrangler login`): `npm run build`, then `npx wrangler pages deploy dist --project-name mycal`
+- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY`, see `web/.env.example`; log in once with `npx wrangler login`): `npm run build`, then `npx wrangler pages deploy dist --project-name mycal --branch main --commit-dirty=true`. It serves https://mycal-8yr.pages.dev. Always pass `--branch main`: other branches deploy to preview addresses, a different origin, where push subscriptions don't carry over. Never let wrangler set up Workers: it rewrites package.json and vite.config.ts and adds packages
 - Add a package (after I approve): `npm install <package>`; dev-only: `npm install --save-dev <package>`
 
 ## Rules that must not break
