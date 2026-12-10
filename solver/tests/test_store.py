@@ -321,15 +321,37 @@ def test_a_new_database_gets_the_current_schema_and_keeps_its_data(tmp_path: Pat
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
     saved = item("Survives a restart")
     store.put_item(conn, saved)
+    conn.commit()
     conn.close()
 
     reopened = store.connect(path)  # migrations don't run twice
     assert store.list_items(reopened) == [saved]
 
 
+def test_the_caller_owns_the_transaction(tmp_path: Path) -> None:
+    """The store never commits: closing without commit() drops the changes, and rollback() undoes them."""
+    path = tmp_path / "mycal.db"
+    conn = store.connect(path)
+    store.put_item(conn, item("Never committed"))
+    conn.close()
+    conn = store.connect(path)
+    assert store.list_items(conn) == []
+
+    store.put_item(conn, item("Rolled back"))
+    assert [i.title for i in store.list_items(conn)] == ["Rolled back"]  # the transaction sees its own change
+    conn.rollback()
+    assert store.list_items(conn) == []
+
+
+def test_foreign_keys_are_on_inside_the_transaction(tmp_path: Path) -> None:
+    """PRAGMA foreign_keys does nothing inside a transaction, so connect() sets it before the first one."""
+    conn = store.connect(tmp_path / "mycal.db")
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
 def test_a_newer_database_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "mycal.db"
-    store.connect(path).execute(f"PRAGMA user_version = {store.SCHEMA_VERSION + 1}")
+    store.connect(path, autocommit=True).execute(f"PRAGMA user_version = {store.SCHEMA_VERSION + 1}")
     with pytest.raises(RuntimeError, match="newer"):
         store.connect(path)
 

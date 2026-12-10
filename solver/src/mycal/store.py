@@ -190,31 +190,53 @@ def db_path() -> Path:
 # Connection and migrations
 
 
-def connect(path: Path | str) -> sqlite3.Connection:
+def connect(path: Path | str, autocommit: bool = False) -> sqlite3.Connection:
     """Open (or create) the database at `path` and bring its schema up to date.
 
     ":memory:" gives a throwaway database, which is handy in tests.
+
+    The connection is always inside a transaction, and the store's functions
+    never commit: the caller owns the transaction, calling commit() to keep
+    its changes or rollback() (or close()) to drop them. With `autocommit`,
+    every statement is its own transaction instead and nothing is held open
+    between them: for tests that set up or check a database the API uses.
     """
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite
+    conn = _open(path)
     migrate(conn)
+    if autocommit:
+        conn.autocommit = True
+    return conn
+
+
+def _open(path: Path | str, check_same_thread: bool = True) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, autocommit=True, check_same_thread=check_same_thread)
+    conn.row_factory = sqlite3.Row
+    # Off by default in SQLite, and a no-op inside a transaction, so set it before the first one opens.
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.autocommit = False
     return conn
 
 
 def copy_in_memory(conn: sqlite3.Connection) -> sqlite3.Connection:
-    """A throwaway in-memory copy of the whole database, to try a change on before keeping it."""
-    copy = sqlite3.connect(":memory:", check_same_thread=False)  # a proposal is used by later requests
+    """A throwaway in-memory copy of the whole database, to try a change on before keeping it.
+
+    Commits `conn` first: a backup can't read through a connection holding uncommitted writes.
+    """
+    conn.commit()
+    copy = _open(":memory:", check_same_thread=False)  # a proposal is used by later requests
     conn.backup(copy)
-    copy.row_factory = sqlite3.Row
-    copy.execute("PRAGMA foreign_keys = ON")
     return copy
 
 
 def keep_copy(copy: sqlite3.Connection, conn: sqlite3.Connection) -> None:
-    """Write a copy made by copy_in_memory back over the database, replacing it as a whole."""
+    """Write a copy made by copy_in_memory back over the database, replacing it as a whole.
+
+    A backup needs both ends outside a transaction, so both are committed first.
+    """
+    copy.commit()
+    conn.commit()
     copy.backup(conn)
 
 
@@ -226,8 +248,10 @@ def migrate(conn: sqlite3.Connection) -> None:
             f"Database schema version {current} is newer than this code ({SCHEMA_VERSION}); update mycal"
         )
     for version in range(current, SCHEMA_VERSION):
-        # executescript commits first, so wrap each step in an explicit transaction.
-        conn.executescript(f"BEGIN; {MIGRATIONS[version]} PRAGMA user_version = {version + 1}; COMMIT;")
+        # The connection is already in a transaction, and SQLite's DDL is transactional.
+        conn.executescript(f"{MIGRATIONS[version]} PRAGMA user_version = {version + 1};")
+        conn.commit()
+    conn.commit()  # end the read above, so a fresh connection holds no lock
 
 
 # Imports
@@ -251,7 +275,7 @@ def import_source(
     constraints: list[Constraint],
     series: Sequence[Series] = (),
 ) -> tuple[int, bool]:
-    """Import one week file's contents in one transaction.
+    """Import one week file's contents (the caller commits, so it lands as one transaction).
 
     Returns how many earlier items it replaced, and whether it set the
     settings and work frames. Items, series and constraints from an earlier
@@ -264,28 +288,27 @@ def import_source(
     changes.
     """
     first = load_settings(conn) is None
-    with conn:
-        conn.execute("DELETE FROM planned_weeks")  # items change, so every week re-plans
-        replaced = conn.execute("DELETE FROM items WHERE source = ?", (source,)).rowcount
-        conn.execute("DELETE FROM series WHERE source = ?", (source,))
-        conn.execute("DELETE FROM constraints WHERE source = ?", (source,))
-        if first:
-            _write_settings(conn, settings, FILE_SETTINGS)
-            for frame in frames:
-                _write_work_frame(conn, frame)
-        # Item rows before dependency links, and parents before their subtasks,
-        # since foreign keys are checked right away.
-        for item in _parents_first(items):
-            _write_item(conn, item, source)
-        for item in items:
-            _write_deps(conn, item)
-        for one in series:
-            _write_series(conn, one, source)
-        for constraint in constraints:
-            _write_constraint(conn, constraint, source)
-        # Last, so a rule from the app naming a series that came back with the
-        # same id keeps it.
-        _drop_deleted_targets(conn)
+    conn.execute("DELETE FROM planned_weeks")  # items change, so every week re-plans
+    replaced = conn.execute("DELETE FROM items WHERE source = ?", (source,)).rowcount
+    conn.execute("DELETE FROM series WHERE source = ?", (source,))
+    conn.execute("DELETE FROM constraints WHERE source = ?", (source,))
+    if first:
+        _write_settings(conn, settings, FILE_SETTINGS)
+        for frame in frames:
+            _write_work_frame(conn, frame)
+    # Item rows before dependency links, and parents before their subtasks,
+    # since foreign keys are checked right away.
+    for item in _parents_first(items):
+        _write_item(conn, item, source)
+    for item in items:
+        _write_deps(conn, item)
+    for one in series:
+        _write_series(conn, one, source)
+    for constraint in constraints:
+        _write_constraint(conn, constraint, source)
+    # Last, so a rule from the app naming a series that came back with the
+    # same id keeps it.
+    _drop_deleted_targets(conn)
     return replaced, first
 
 
@@ -324,17 +347,16 @@ def save_plan(
     marks: dict[date, bool],
     planned_at: datetime,
 ) -> None:
-    """Store a plan in one transaction: drop the old plan's blocks, write the new ones, mark weeks.
+    """Store a plan: drop the old plan's blocks, write the new ones, mark weeks.
 
     `marks` maps a week's Monday to whether it fit. Weeks not in it keep their mark (or lack of one).
     """
-    with conn:
-        conn.executemany("DELETE FROM blocks WHERE id = ?", [(str(i),) for i in drop])
-        _write_blocks(conn, blocks)
-        conn.executemany(
-            "INSERT OR REPLACE INTO planned_weeks (week_start, feasible, planned_at) VALUES (?, ?, ?)",
-            [(week.isoformat(), int(fit), _moment(planned_at)) for week, fit in marks.items()],
-        )
+    conn.executemany("DELETE FROM blocks WHERE id = ?", [(str(i),) for i in drop])
+    _write_blocks(conn, blocks)
+    conn.executemany(
+        "INSERT OR REPLACE INTO planned_weeks (week_start, feasible, planned_at) VALUES (?, ?, ?)",
+        [(week.isoformat(), int(fit), _moment(planned_at)) for week, fit in marks.items()],
+    )
 
 
 def planned_weeks(conn: sqlite3.Connection) -> list[date]:
@@ -344,8 +366,7 @@ def planned_weeks(conn: sqlite3.Connection) -> list[date]:
 
 def clear_plans(conn: sqlite3.Connection) -> None:
     """Forget which weeks are planned, so each one re-plans when next viewed. Blocks stay as the current plan."""
-    with conn:
-        conn.execute("DELETE FROM planned_weeks")
+    conn.execute("DELETE FROM planned_weeks")
 
 
 # Settings
@@ -359,8 +380,7 @@ ALL_SETTINGS = FILE_SETTINGS + ("engine", "earliness_slack_min", "work_limit")
 
 def save_settings(conn: sqlite3.Connection, settings: SolverSettings) -> None:
     """Store every setting, engine ones included (tests use it to set a small work limit)."""
-    with conn:
-        _write_settings(conn, settings, ALL_SETTINGS)
+    _write_settings(conn, settings, ALL_SETTINGS)
 
 
 def _write_settings(conn: sqlite3.Connection, settings: SolverSettings, keys: tuple[str, ...]) -> None:
@@ -389,9 +409,8 @@ def put_item(conn: sqlite3.Connection, item: Item, source: str | None = None) ->
 
     `source` is recorded when the item is new; an update keeps the item's source.
     """
-    with conn:
-        _write_item(conn, item, source)
-        _write_deps(conn, item)
+    _write_item(conn, item, source)
+    _write_deps(conn, item)
 
 
 def _write_item(conn: sqlite3.Connection, item: Item, source: str | None) -> None:
@@ -485,11 +504,10 @@ def archive_item(conn: sqlite3.Connection, item_id: UUID, moment: datetime) -> l
         b for b in list_blocks(conn) if b.item_id in ids and b.status is BlockStatus.PLANNED and b.start > moment
     ]
     marks = [(str(i),) for i in ids]
-    with conn:
-        conn.executemany("UPDATE items SET archived = 1 WHERE id = ?", marks)
-        conn.executemany("DELETE FROM item_deps WHERE depends_on = ? OR item_id = ?", [(m[0], m[0]) for m in marks])
-        conn.executemany("DELETE FROM blocks WHERE id = ?", [(str(b.id),) for b in removed])
-        _drop_deleted_targets(conn)
+    conn.executemany("UPDATE items SET archived = 1 WHERE id = ?", marks)
+    conn.executemany("DELETE FROM item_deps WHERE depends_on = ? OR item_id = ?", [(m[0], m[0]) for m in marks])
+    conn.executemany("DELETE FROM blocks WHERE id = ?", [(str(b.id),) for b in removed])
+    _drop_deleted_targets(conn)
     return removed
 
 
@@ -513,9 +531,8 @@ def _with_subtasks(conn: sqlite3.Connection, item_id: UUID) -> set[UUID]:
 def delete_item(conn: sqlite3.Connection, item_id: UUID) -> None:
     """Delete an item. Its blocks, subtasks and dependency links go with it, and so does
     every constraint's reference to it (see _drop_deleted_targets)."""
-    with conn:
-        conn.execute("DELETE FROM items WHERE id = ?", (str(item_id),))
-        _drop_deleted_targets(conn)
+    conn.execute("DELETE FROM items WHERE id = ?", (str(item_id),))
+    _drop_deleted_targets(conn)
 
 
 def _drop_deleted_targets(conn: sqlite3.Connection) -> None:
@@ -550,8 +567,7 @@ def _drop_deleted_targets(conn: sqlite3.Connection) -> None:
 
 def mark_hand_edited(conn: sqlite3.Connection, item_id: UUID) -> None:
     """Record that an item was edited directly, so a series edit won't rebuild it."""
-    with conn:
-        conn.execute("UPDATE items SET hand_edited = 1 WHERE id = ?", (str(item_id),))
+    conn.execute("UPDATE items SET hand_edited = 1 WHERE id = ?", (str(item_id),))
 
 
 def hand_edited(conn: sqlite3.Connection, item_id: UUID) -> bool:
@@ -588,8 +604,7 @@ def _item(conn: sqlite3.Connection, row: sqlite3.Row) -> Item:
 
 def put_series(conn: sqlite3.Connection, series: Series, source: str | None = None) -> None:
     """Insert or update a series. Like items, an update keeps its source."""
-    with conn:
-        _write_series(conn, series, source)
+    _write_series(conn, series, source)
 
 
 def _write_series(conn: sqlite3.Connection, series: Series, source: str | None) -> None:
@@ -646,10 +661,9 @@ def list_series(conn: sqlite3.Connection) -> list[Series]:
 
 def delete_series(conn: sqlite3.Connection, series_id: UUID) -> None:
     """Delete a series and every occurrence of it (their blocks go with them), and drop it from constraints."""
-    with conn:
-        conn.execute("DELETE FROM items WHERE series_id = ?", (str(series_id),))
-        conn.execute("DELETE FROM series WHERE id = ?", (str(series_id),))
-        _drop_deleted_targets(conn)
+    conn.execute("DELETE FROM items WHERE series_id = ?", (str(series_id),))
+    conn.execute("DELETE FROM series WHERE id = ?", (str(series_id),))
+    _drop_deleted_targets(conn)
 
 
 def _series(row: sqlite3.Row) -> Series:
@@ -683,8 +697,7 @@ def _series(row: sqlite3.Row) -> Series:
 
 def acknowledge_shortfall(conn: sqlite3.Connection, item_id: UUID, gets: int) -> None:
     """Remember that an item getting `gets` sessions was accepted, so its banner hides."""
-    with conn:
-        conn.execute("INSERT OR REPLACE INTO shortfall_acks (item_id, gets) VALUES (?, ?)", (str(item_id), gets))
+    conn.execute("INSERT OR REPLACE INTO shortfall_acks (item_id, gets) VALUES (?, ?)", (str(item_id), gets))
 
 
 def shortfall_acks(conn: sqlite3.Connection) -> dict[UUID, int]:
@@ -694,8 +707,7 @@ def shortfall_acks(conn: sqlite3.Connection) -> dict[UUID, int]:
 
 def put_blocks(conn: sqlite3.Connection, blocks: list[Block]) -> None:
     """Insert or replace blocks."""
-    with conn:
-        _write_blocks(conn, blocks)
+    _write_blocks(conn, blocks)
 
 
 def _write_blocks(conn: sqlite3.Connection, blocks: list[Block]) -> None:
@@ -758,16 +770,14 @@ def list_blocks(
 
 
 def delete_blocks(conn: sqlite3.Connection, block_ids: list[UUID]) -> None:
-    with conn:
-        conn.executemany("DELETE FROM blocks WHERE id = ?", [(str(i),) for i in block_ids])
+    conn.executemany("DELETE FROM blocks WHERE id = ?", [(str(i),) for i in block_ids])
 
 
 # Work frames
 
 
 def put_work_frame(conn: sqlite3.Connection, frame: WorkFrame) -> None:
-    with conn:
-        _write_work_frame(conn, frame)
+    _write_work_frame(conn, frame)
 
 
 def _write_work_frame(conn: sqlite3.Connection, frame: WorkFrame) -> None:
@@ -802,8 +812,7 @@ def list_work_frames(conn: sqlite3.Connection) -> list[WorkFrame]:
 
 
 def delete_work_frame(conn: sqlite3.Connection, frame_id: UUID) -> None:
-    with conn:
-        conn.execute("DELETE FROM work_frames WHERE id = ?", (str(frame_id),))
+    conn.execute("DELETE FROM work_frames WHERE id = ?", (str(frame_id),))
 
 
 # Constraints
@@ -811,8 +820,7 @@ def delete_work_frame(conn: sqlite3.Connection, frame_id: UUID) -> None:
 
 def put_constraint(conn: sqlite3.Connection, constraint: Constraint, source: str | None = None) -> None:
     """Insert or update a constraint. Like items, an update keeps its source."""
-    with conn:
-        _write_constraint(conn, constraint, source)
+    _write_constraint(conn, constraint, source)
 
 
 def _write_constraint(conn: sqlite3.Connection, constraint: Constraint, source: str | None) -> None:
@@ -846,8 +854,7 @@ def list_constraints(conn: sqlite3.Connection) -> list[Constraint]:
 
 
 def delete_constraint(conn: sqlite3.Connection, constraint_id: UUID) -> None:
-    with conn:
-        conn.execute("DELETE FROM constraints WHERE id = ?", (str(constraint_id),))
+    conn.execute("DELETE FROM constraints WHERE id = ?", (str(constraint_id),))
 
 
 # JSON with tagged values

@@ -325,7 +325,10 @@ def now() -> datetime:
 
 @contextmanager
 def database() -> Iterator[tuple[sqlite3.Connection, SolverSettings]]:
-    """A connection plus the saved settings, one at a time. 404 if nothing was imported yet."""
+    """A connection plus the saved settings, one at a time. 404 if nothing was imported yet.
+
+    The request is one transaction: committed when it returns, rolled back if it raises.
+    """
     with _lock:
         conn = store.connect(store.db_path())
         try:
@@ -336,8 +339,9 @@ def database() -> Iterator[tuple[sqlite3.Connection, SolverSettings]]:
                     detail="Nothing imported yet. Run uv run mycal-import weeks/<week-start>.toml in solver/.",
                 )
             yield conn, settings
+            conn.commit()
         finally:
-            conn.close()
+            conn.close()  # without a commit, this rolls back
 
 
 @app.get("/api/weeks/{week_start}")

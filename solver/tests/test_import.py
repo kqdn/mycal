@@ -21,7 +21,7 @@ def db(tmp_path: Path) -> Path:
 def test_import_stores_the_whole_week(db: Path) -> None:
     summary = import_week(EXAMPLE, db)
     week = load_week(EXAMPLE)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
 
     items = store.list_items(conn)
     titles = [i.title for i in items]
@@ -45,7 +45,7 @@ def test_import_stores_the_whole_week(db: Path) -> None:
 
 def test_import_stores_the_files_series_and_links_their_occurrences(db: Path) -> None:
     import_week(EXAMPLE, db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     stored = {s.title: s for s in store.list_series(conn)}
     assert set(stored) == {s.title for s in load_week(EXAMPLE).series}
     assert all(store.series_source(conn, s.id) == "week.toml" for s in stored.values())
@@ -57,7 +57,7 @@ def test_import_stores_the_files_series_and_links_their_occurrences(db: Path) ->
 
 def test_a_later_file_repeating_a_series_keeps_the_stored_one(db: Path, tmp_path: Path) -> None:
     import_week(EXAMPLE, db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     before = store.list_series(conn)
     gym = next(s for s in before if s.title == "Gym")
 
@@ -74,7 +74,7 @@ def test_a_later_file_repeating_a_series_keeps_the_stored_one(db: Path, tmp_path
 
 def test_a_series_added_in_the_app_is_kept_over_a_files(db: Path) -> None:
     import_week(EXAMPLE, db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     gym = next(s for s in store.list_series(conn) if s.title == "Gym")
     conn.execute("UPDATE series SET source = NULL WHERE id = ?", (str(gym.id),))  # as if added in the app
     conn.commit()
@@ -87,7 +87,7 @@ def test_a_series_added_in_the_app_is_kept_over_a_files(db: Path) -> None:
 
 def test_replace_keeps_series_ids_so_app_rules_still_name_them(db: Path) -> None:
     import_week(EXAMPLE, db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     ids = {s.title: s.id for s in store.list_series(conn)}
     app_rule = Constraint(kind="rest_between", params={"series_ids": [ids["Linear algebra"]]})
     store.put_constraint(conn, app_rule)
@@ -100,7 +100,7 @@ def test_replace_keeps_series_ids_so_app_rules_still_name_them(db: Path) -> None
 
 def test_a_later_import_keeps_frames_and_settings_edited_in_the_app(db: Path, tmp_path: Path) -> None:
     import_week(EXAMPLE, db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     evenings = WorkFrame("Evenings", [0, 1, 2, 3, 4], time(19), time(22), "America/Los_Angeles")
     store.put_work_frame(conn, evenings)
     other = next_week(tmp_path)
@@ -115,14 +115,14 @@ def test_a_later_import_keeps_frames_and_settings_edited_in_the_app(db: Path, tm
 
 def test_dependencies_survive_the_import(db: Path) -> None:
     import_week(EXAMPLE, db)
-    items = {i.title: i for i in store.list_items(store.connect(db))}
+    items = {i.title: i for i in store.list_items(store.connect(db, autocommit=True))}
     assert items["Project 3: write-up"].depends_on == [items["Project 3: implement"].id]
     assert items["Project 3: implement"].depends_on == [items["Project 3: design"].id]
 
 
 def test_constraint_targets_point_at_imported_items(db: Path) -> None:
     import_week(EXAMPLE, db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     item_ids = {i.id for i in store.list_items(conn)}
     series_ids = {i.series_id for i in store.list_items(conn)}
     for constraint in store.list_constraints(conn):
@@ -142,7 +142,7 @@ def next_week(tmp_path: Path) -> Path:
 
 
 def items_by_source(db: Path) -> dict[str | None, list[str]]:
-    rows = store.connect(db).execute("SELECT source, title FROM items ORDER BY rowid").fetchall()
+    rows = store.connect(db, autocommit=True).execute("SELECT source, title FROM items ORDER BY rowid").fetchall()
     grouped: dict[str | None, list[str]] = {}
     for row in rows:
         grouped.setdefault(row["source"], []).append(row["title"])
@@ -157,23 +157,23 @@ def test_importing_another_file_adds_to_the_database(db: Path, tmp_path: Path) -
     assert "Project 3: design" in grouped["week.toml"]
     assert "Project 4: design" in grouped["2026-11-23.toml"]
     # Work frames come from the first import only; the second file's (just "Weekend") are not used.
-    assert [f.name for f in store.list_work_frames(store.connect(db))] == ["Weekdays", "Weekend"]
-    sources = [r["source"] for r in store.connect(db).execute("SELECT source FROM constraints")]
+    assert [f.name for f in store.list_work_frames(store.connect(db, autocommit=True))] == ["Weekdays", "Weekend"]
+    sources = [r["source"] for r in store.connect(db, autocommit=True).execute("SELECT source FROM constraints")]
     assert sorted(sources) == ["2026-11-23.toml"] * SAMPLE_RULES + ["week.toml"] * SAMPLE_RULES
 
 
 def test_the_same_file_again_needs_replace(db: Path) -> None:
     import_week(EXAMPLE, db)
-    first = store.list_items(store.connect(db))
+    first = store.list_items(store.connect(db, autocommit=True))
     with pytest.raises(FileExistsError, match="--replace"):
         import_week(EXAMPLE, db)
-    assert store.list_items(store.connect(db)) == first  # untouched
+    assert store.list_items(store.connect(db, autocommit=True)) == first  # untouched
 
 
 def test_replace_swaps_only_that_files_items(db: Path, tmp_path: Path) -> None:
     import_week(EXAMPLE, db)
     import_week(next_week(tmp_path), db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     added = Item("Added in the app", FlexPreset.DAY, preset_params={"day": date(2026, 11, 18)}, estimate_min=30)
     store.put_item(conn, added)
     sample_item = next(i for i in store.list_items(conn) if i.title == "Call home")
@@ -187,11 +187,11 @@ def test_replace_swaps_only_that_files_items(db: Path, tmp_path: Path) -> None:
     assert after["week.toml"] == before["week.toml"]  # same titles, fresh items
     assert after["2026-11-23.toml"] == before["2026-11-23.toml"]
     assert after[None] == ["Added in the app"]
-    titles = {i.id: i.title for i in store.list_items(store.connect(db))}
-    kept = sorted(titles.get(b.item_id, "gone") for b in store.list_blocks(store.connect(db)))
+    titles = {i.id: i.title for i in store.list_items(store.connect(db, autocommit=True))}
+    kept = sorted(titles.get(b.item_id, "gone") for b in store.list_blocks(store.connect(db, autocommit=True)))
     assert kept == ["Added in the app", "Call grandma"]  # the replaced item's block went with it
     assert f"Replaced {len(before['week.toml'])} items" in summary
-    sources = [r["source"] for r in store.connect(db).execute("SELECT source FROM constraints")]
+    sources = [r["source"] for r in store.connect(db, autocommit=True).execute("SELECT source FROM constraints")]
     assert sorted(sources) == ["2026-11-23.toml"] * SAMPLE_RULES + ["week.toml"] * SAMPLE_RULES  # no duplicates
 
 
@@ -202,12 +202,12 @@ def block_for(item: Item) -> Block:
 
 def test_a_bad_file_changes_nothing(db: Path, tmp_path: Path) -> None:
     import_week(EXAMPLE, db)
-    before = store.list_items(store.connect(db))
+    before = store.list_items(store.connect(db, autocommit=True))
     broken = tmp_path / "broken.toml"
     broken.write_text('timezone = "America/Los_Angeles"\n', encoding="utf-8")
     with pytest.raises(KeyError):
         import_week(broken, db, replace=True)
-    assert store.list_items(store.connect(db)) == before
+    assert store.list_items(store.connect(db, autocommit=True)) == before
 
 
 def test_command_line(db: Path, capsys: pytest.CaptureFixture[str]) -> None:

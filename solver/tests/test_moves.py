@@ -25,7 +25,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(store.DB_ENV, str(path))
     monkeypatch.setattr(api, "now", lambda: BEFORE_THE_WEEK)
     import_week(EXAMPLE, path)
-    conn = store.connect(path)
+    conn = store.connect(path, autocommit=True)
     for series in store.list_series(conn):  # keep later weeks empty, as in the API tests
         store.put_series(conn, replace(series, end_date=date(2026, 11, 22)))
     conn.close()
@@ -311,7 +311,7 @@ def test_a_session_that_has_not_started_gets_more_time_too(client: TestClient) -
 
 
 def test_more_time_with_a_bigger_slot_adds_one_slot(client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     settings = store.load_settings(conn)
     assert settings is not None
     store.save_settings(conn, replace(settings, slot_min=30))
@@ -402,7 +402,7 @@ def test_this_and_following_to_another_weekday(client: TestClient) -> None:
 def test_a_hand_edited_date_after_the_split_keeps_its_own_time(client: TestClient, db: Path) -> None:
     series = add_office(client)
     client.get("/api/weeks/2026-11-23")  # creates the occurrences of that week
-    items = store.list_items(store.connect(db))
+    items = store.list_items(store.connect(db, autocommit=True))
     item = next(i for i in items if i.title == "Office hours" and i.occurrence_date == date(2026, 11, 27))
     form = client.get(f"/api/items/{item.id}").json() | {"start_time": "15:00", "end_time": "16:00"}  # Fri Nov 27 only
     assert client.put(f"/api/items/{item.id}", params={"week": WEEK}, json=form).status_code == 200

@@ -31,7 +31,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def end_series(path: Path, last_day: date) -> None:
     """End every stored series on `last_day`. The tests here were written when the
     example's series came in for its own week only, so later weeks stay empty."""
-    conn = store.connect(path)
+    conn = store.connect(path, autocommit=True)
     for series in store.list_series(conn):
         store.put_series(conn, replace(series, end_date=last_day))
     conn.close()
@@ -62,7 +62,7 @@ def get(client: TestClient, week: str = WEEK) -> dict:
 
 
 def plan_again(db: Path, when: datetime, monkeypatch: pytest.MonkeyPatch) -> None:
-    store.clear_plans(store.connect(db))
+    store.clear_plans(store.connect(db, autocommit=True))
     monkeypatch.setattr(api, "now", lambda: when)
 
 
@@ -85,7 +85,7 @@ def test_a_week_is_planned_and_returned_in_utc(client: TestClient) -> None:
         {"id": week["unscheduled"][0]["id"], "title": "Email advisor", "estimate_min": 15, "reason": None, "sessions": 0, "editable": False, "series_id": None,
          "history": False, "kept": 0}
     ]
-    stored = {s.title: s.id for s in store.list_series(store.connect(store.db_path()))}
+    stored = {s.title: s.id for s in store.list_series(store.connect(store.db_path(), autocommit=True))}
     assert lecture["series_id"] == str(stored["Algorithms lecture"])
     assert blocks["Chemistry lab"]["series_id"] is None
     repeats = {r["id"]: r for r in week["series"]}
@@ -144,7 +144,7 @@ def test_blocks_that_started_never_move_and_new_ones_go_after_now(
 ) -> None:
     get(client)
     wednesday_noon = datetime(2026, 11, 18, 20, tzinfo=UTC)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     started = [b for b in store.list_blocks(conn) if b.start < wednesday_noon]
     assert started and len(started) < len(store.list_blocks(conn))  # some before, some after
 
@@ -155,7 +155,7 @@ def test_blocks_that_started_never_move_and_new_ones_go_after_now(
         return [(b.id, b.start, b.end) for b in blocks]
 
     # Checkable ones went unanswered by now (Milestone 7), but none moved.
-    assert spots([b for b in store.list_blocks(store.connect(db)) if b.start < wednesday_noon]) == spots(started)
+    assert spots([b for b in store.list_blocks(store.connect(db, autocommit=True)) if b.start < wednesday_noon]) == spots(started)
     started_ids = {str(b.id) for b in started}
     new = [b for b in week["blocks"] if b["id"] not in started_ids]
     assert new and all(datetime.fromisoformat(b["start"]) >= wednesday_noon for b in new)
@@ -163,7 +163,7 @@ def test_blocks_that_started_never_move_and_new_ones_go_after_now(
 
 def test_work_planned_in_another_week_counts(db: Path, client: TestClient) -> None:
     # 2h due the next Tuesday, allowed any day. The first week takes it all, so the next week adds nothing.
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     report = Item(
         "Report",
         FlexPreset.BEFORE_DEADLINE,
@@ -181,7 +181,7 @@ def test_work_planned_in_another_week_counts(db: Path, client: TestClient) -> No
 
 
 def test_a_week_that_cannot_hold_everything_stores_a_partial_plan(db: Path, client: TestClient, solves: list[int]) -> None:
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     store.put_item(conn, Item("Too much", FlexPreset.DAY, preset_params={"day": date(2026, 11, 18)}, estimate_min=20 * 60))
     store.clear_plans(conn)
     first = get(client)
@@ -293,17 +293,17 @@ def test_adding_keeps_other_blocks_in_place(client: TestClient) -> None:
 
 def test_an_added_item_is_stored_as_added_in_the_app(db: Path, client: TestClient) -> None:
     add(client, title="Errand", preset="day", day="2026-11-18", estimate_min=30)
-    row = store.connect(db).execute("SELECT source FROM items WHERE title = 'Errand'").fetchone()
+    row = store.connect(db, autocommit=True).execute("SELECT source FROM items WHERE title = 'Errand'").fetchone()
     assert row["source"] is None
 
 
 def test_an_item_that_does_not_fit_is_refused_and_nothing_changes(db: Path, client: TestClient) -> None:
     before = get(client)
-    items_before = len(store.list_items(store.connect(db)))
+    items_before = len(store.list_items(store.connect(db, autocommit=True)))
     detail = refused(client, title="Marathon", preset="day", day="2026-11-18", estimate_min=20 * 60)
     assert "doesn't fit" in detail
     assert get(client) == before
-    assert len(store.list_items(store.connect(db))) == items_before
+    assert len(store.list_items(store.connect(db, autocommit=True))) == items_before
 
 
 @pytest.mark.parametrize(
@@ -338,7 +338,7 @@ def test_delete_an_item_and_its_blocks(db: Path, client: TestClient) -> None:
     response = client.delete(f"/api/items/{errand['item_id']}", params={"week": WEEK})
     assert response.status_code == 200
     assert blocks_titled(response.json(), "Errand") == []
-    assert store.get_item(store.connect(db), UUID(errand["item_id"])) is None
+    assert store.get_item(store.connect(db, autocommit=True), UUID(errand["item_id"])) is None
 
 
 def test_delete_an_imported_item(db: Path, client: TestClient) -> None:
@@ -392,19 +392,19 @@ def pacific(day: int, hour: int, month: int = 12) -> datetime:
 
 def break_week_3(db: Path) -> None:
     """Two hours of work in one hour on Tue Dec 1: week 3 can't be planned."""
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     params = {"day": date(2026, 12, 1), "start_time": time(13), "end_time": time(14)}
     store.put_item(conn, Item("Exam prep", FlexPreset.DAY_RANGE, estimate_min=120, preset_params=params))
     store.clear_plans(conn)
 
 
 def status(db: Path, week: str) -> bool | None:
-    return store.plan_status(store.connect(db), date.fromisoformat(week))
+    return store.plan_status(store.connect(db, autocommit=True), date.fromisoformat(week))
 
 
 def test_viewing_a_week_plans_its_span_and_marks_only_that_week(db: Path, client: TestClient) -> None:
     # Due next Tuesday: the span is this week and next, and the work lands in this week.
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     store.put_item(conn, Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=60, deadline=pacific(24, 17, month=11)))
     store.clear_plans(conn)
     assert sum(minutes(b) for b in blocks_titled(get(client), "Report")) == 60
@@ -423,7 +423,7 @@ def test_an_item_due_far_ahead_is_only_planned_in_the_weeks_up_to_its_deadline(
 def test_work_that_does_not_fit_is_listed_in_its_due_week(db: Path, client: TestClient) -> None:
     # Report is due Wed of week 3, with more work than weeks 2 and 3 can hold.
     break_week_3(db)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     store.put_item(
         conn, Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=80 * 60, max_chunk_min=9 * 60, deadline=pacific(2, 17))
     )
@@ -465,7 +465,7 @@ def test_an_item_still_fits_in_a_week_where_other_work_does_not(db: Path, client
 
 def test_work_deferred_by_the_span_cap_is_not_listed_as_waiting(db: Path, client: TestClient) -> None:
     # Due four weeks out: deferred while this week is planned, but nothing is broken.
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     store.put_item(conn, Item("Thesis", FlexPreset.BEFORE_DEADLINE, estimate_min=120, deadline=pacific(16, 17)))
     store.clear_plans(conn)
     week = get(client)
@@ -482,7 +482,7 @@ def slow(db: Path) -> Path:
     """A database whose solves always run out of work budget."""
     from dataclasses import replace as replaced
 
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     store.save_settings(conn, replaced(store.load_settings(conn), work_limit=0.001))
     store.clear_plans(conn)
     return db
@@ -501,14 +501,14 @@ def test_a_timeout_while_adding_is_503_not_doesnt_fit_and_adds_nothing(slow: Pat
     )
     assert response.status_code == 503
     assert "ran out of time" in response.json()["detail"] and "doesn't fit" not in response.json()["detail"]
-    assert all(i.title != "Errand" for i in store.list_items(store.connect(slow)))
+    assert all(i.title != "Errand" for i in store.list_items(store.connect(slow, autocommit=True)))
 
 
 def test_a_timeout_while_deleting_still_deletes(slow: Path, client: TestClient) -> None:
-    lab = next(i for i in store.list_items(store.connect(slow)) if i.title == "Chemistry lab")
+    lab = next(i for i in store.list_items(store.connect(slow, autocommit=True)) if i.title == "Chemistry lab")
     response = client.delete(f"/api/items/{lab.id}", params={"week": WEEK})
     assert response.status_code == 200
-    assert store.get_item(store.connect(slow), lab.id) is None
+    assert store.get_item(store.connect(slow, autocommit=True), lab.id) is None
 
 
 # Session details on each block
@@ -516,7 +516,7 @@ def test_a_timeout_while_deleting_still_deletes(slow: Path, client: TestClient) 
 
 def test_sessions_are_counted_across_weeks(db: Path, client: TestClient) -> None:
     # One session placed by hand in week 2 (locked), one placed by the solver in week 1.
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     report = Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=120, max_chunk_min=60, deadline=pacific(27, 17, month=11))
     store.put_item(conn, report)
     store.put_blocks(conn, [Block(report.id, pacific(24, 9, month=11), pacific(24, 10, month=11), locked=True)])
@@ -531,7 +531,7 @@ def test_sessions_are_counted_across_weeks(db: Path, client: TestClient) -> None
 
 def test_work_that_does_not_fit_shows_less_placed_than_estimated(db: Path, client: TestClient) -> None:
     # More work than fits before the deadline, with an hour of it placed by hand in week 2.
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     report = Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=80 * 60, max_chunk_min=9 * 60, deadline=pacific(2, 17))
     store.put_item(conn, report)
     store.put_blocks(conn, [Block(report.id, pacific(24, 9, month=11), pacific(24, 10, month=11), locked=True)])
@@ -553,7 +553,7 @@ def test_two_overlapping_requests_run_one_at_a_time(db: Path, client: TestClient
     from mycal import planner
 
     get(client)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     lab = next(i for i in store.list_items(conn) if i.title == "Chemistry lab")
     call = next(i for i in store.list_items(conn) if i.title == "Call home")
 
@@ -589,7 +589,7 @@ def test_two_overlapping_requests_run_one_at_a_time(db: Path, client: TestClient
 
     assert codes == [200, 200]
     assert most_inside == 1  # never two plans at once
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     items = {i.id for i in store.list_items(conn)}
     assert lab.id not in items and call.id not in items
     blocks = sorted(store.list_blocks(conn), key=lambda b: b.start)
@@ -601,7 +601,7 @@ def test_two_overlapping_requests_run_one_at_a_time(db: Path, client: TestClient
 
 def test_deleting_an_item_a_constraint_targets_keeps_planning_working(db: Path, client: TestClient) -> None:
     # A rest rule for the lab alone, and a time preference for the lab and the call.
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     items = {i.title: i for i in store.list_items(conn)}
     lab, call = items["Chemistry lab"], items["Call home"]
     rest = Constraint(kind="rest_between", params={"item_ids": [lab.id]})
@@ -618,7 +618,7 @@ def test_deleting_an_item_a_constraint_targets_keeps_planning_working(db: Path, 
 
     assert response.status_code == 200, response.text
     assert get(client, WEEK_3)["feasible"] is True  # later weeks still plan
-    left = {c.id: c for c in store.list_constraints(store.connect(db))}
+    left = {c.id: c for c in store.list_constraints(store.connect(db, autocommit=True))}
     assert rest.id not in left  # its only target is gone, so the rule goes too
     assert left[prefer.id].params["item_ids"] == [call.id]
 
@@ -627,7 +627,7 @@ def test_an_every_day_item_shows_the_work_it_still_has(db: Path, client: TestCli
     # The week was planned before it began; Piano arrives on Wednesday at noon. Mon and Tue
     # have passed, so its work is three sessions, not the five its stored estimate says.
     get(client)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     params = {"week": date(2026, 11, 16), "weekdays": [0, 1, 2, 3, 4], "every_day": True, "session_min": 30}
     store.put_item(conn, Item("Piano", FlexPreset.DAYS, preset_params=params, estimate_min=150, max_chunk_min=30, one_block_per_day=True))
     plan_again(db, pacific(18, 12, month=11), monkeypatch)
@@ -649,7 +649,7 @@ def test_add_an_every_day_item_mid_week(db: Path, client: TestClient, monkeypatc
     assert sorted(local(b)[0][:3] for b in piano) == ["Fri", "Thu", "Wed"]
     assert all(minutes(b) == 30 for b in piano)
     assert {(b["placed_min"], b["estimate_min"]) for b in piano} == {(90, 90)}
-    [item] = [i for i in store.list_items(store.connect(db)) if i.title == "Piano"]
+    [item] = [i for i in store.list_items(store.connect(db, autocommit=True)) if i.title == "Piano"]
     assert item.preset_params["weekdays"] == [0, 1, 2, 3, 4]
     assert (item.preset_params["every_day"], item.preset_params["session_min"]) == (True, 30)
 
@@ -665,7 +665,7 @@ def test_an_every_day_session_off_the_grid_is_stored_as_typed_and_planned_rounde
     piano = blocks_titled(week, "Piano")
     assert len(piano) == 3 and all(minutes(b) == 30 for b in piano)
     assert {(b["placed_min"], b["estimate_min"]) for b in piano} == {(90, 90)}
-    [item] = [i for i in store.list_items(store.connect(db)) if i.title == "Piano"]
+    [item] = [i for i in store.list_items(store.connect(db, autocommit=True)) if i.title == "Piano"]
     assert item.preset_params["session_min"] == 20
 
 
@@ -674,7 +674,7 @@ def test_an_estimate_off_the_grid_is_stored_as_typed_and_planned_rounded_up(db: 
 
     [block] = blocks_titled(week, "Stretch")
     assert (minutes(block), block["estimate_min"]) == (30, 30)
-    [item] = [i for i in store.list_items(store.connect(db)) if i.title == "Stretch"]
+    [item] = [i for i in store.list_items(store.connect(db, autocommit=True)) if i.title == "Stretch"]
     assert item.estimate_min == 20
 
 
@@ -691,7 +691,7 @@ def test_an_every_day_item_with_no_day_left_is_refused(client: TestClient, monke
 
 
 def item_id(db: Path, title: str) -> UUID:
-    [item] = [i for i in store.list_items(store.connect(db)) if i.title == title]
+    [item] = [i for i in store.list_items(store.connect(db, autocommit=True)) if i.title == title]
     return item.id
 
 
@@ -709,7 +709,7 @@ def put(client: TestClient, id_: UUID, form: dict, week: str = WEEK, status: int
 
 
 def item_blocks(db: Path, id_: UUID) -> list[tuple[UUID, datetime, datetime]]:
-    return sorted((b.id, b.start, b.end) for b in store.list_blocks(store.connect(db)) if b.item_id == id_)
+    return sorted((b.id, b.start, b.end) for b in store.list_blocks(store.connect(db, autocommit=True)) if b.item_id == id_)
 
 
 @pytest.mark.parametrize(
@@ -850,7 +850,7 @@ def test_custom_items_and_missing_items_cannot_be_edited(db: Path, client: TestC
 def test_editing_keeps_the_fields_the_dialog_does_not_show(db: Path, client: TestClient) -> None:
     id_ = item_id(db, "Project 3: implement")
     get(client)
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     before = store.get_item(conn, id_)
     assert before is not None and before.depends_on and store.item_source(conn, id_) == "week.toml"
     form = fetch(client, id_)
@@ -858,23 +858,23 @@ def test_editing_keeps_the_fields_the_dialog_does_not_show(db: Path, client: Tes
 
     put(client, id_, form | {"title": "Project 3: build", "estimate_min": 240})
 
-    after = store.get_item(store.connect(db), id_)
+    after = store.get_item(store.connect(db, autocommit=True), id_)
     assert after is not None
     assert (after.title, after.estimate_min, after.depends_on, after.checkable) == (
         "Project 3: build", 240, before.depends_on, before.checkable,
     )
-    assert store.item_source(store.connect(db), id_) == "week.toml"
+    assert store.item_source(store.connect(db, autocommit=True), id_) == "week.toml"
 
 
 def test_editing_a_lecture_keeps_it_checkable(db: Path, client: TestClient) -> None:
     get(client)
-    lectures = [i for i in store.list_items(store.connect(db)) if i.title == "Algorithms lecture"]
+    lectures = [i for i in store.list_items(store.connect(db, autocommit=True)) if i.title == "Algorithms lecture"]
     lecture = lectures[0]
     assert lecture.checkable
 
     put(client, lecture.id, fetch(client, lecture.id) | {"title": "Algorithms"})
 
-    after = store.get_item(store.connect(db), lecture.id)
+    after = store.get_item(store.connect(db, autocommit=True), lecture.id)
     assert after is not None and (after.title, after.checkable, after.series_id) == ("Algorithms", True, lecture.series_id)
 
 
@@ -946,7 +946,7 @@ def test_deleting_a_frame_moves_work_out_of_its_days(client: TestClient) -> None
 
 def test_a_frame_change_clears_the_plans_of_other_weeks(db: Path, client: TestClient) -> None:
     get(client)
-    store.save_plan(store.connect(db), [], [], {date(2026, 11, 2): True}, BEFORE_THE_WEEK)
+    store.save_plan(store.connect(db, autocommit=True), [], [], {date(2026, 11, 2): True}, BEFORE_THE_WEEK)
     evenings = {"name": "Evenings", "weekdays": [0], "start_time": "19:00", "end_time": "22:00"}
     assert client.post(f"/api/frames?week={WEEK}", json=evenings).status_code == 201
     assert status(db, "2026-11-02") is None  # re-plans when next viewed
@@ -1162,7 +1162,7 @@ def test_a_series_keeps_its_sessions_whole_in_every_week(client: TestClient, db:
     week = add_series(client, **LAB_WEEKLY | {"title": "Swim"}, keep_length=True)
     assert client.get(f"/api/series/{series_id(week, 'Swim')}").json()["keep_length"] is True
     get(client, "2026-11-23")
-    labs = [i for i in store.list_items(store.connect(db)) if i.title == "Swim"]
+    labs = [i for i in store.list_items(store.connect(db, autocommit=True)) if i.title == "Swim"]
     assert len(labs) >= 2 and all(i.keep_length for i in labs)
 
 
@@ -1256,7 +1256,7 @@ def test_deleting_one_occurrence_skips_its_date(client: TestClient, db: Path) ->
     tuesday = sorted(blocks_titled(week, "Office hours"), key=lambda b: b["start"])[0]
     response = client.delete(f"/api/items/{tuesday['item_id']}", params={"week": WEEK})
     assert response.status_code == 200, response.text
-    store.clear_plans(store.connect(db))  # plan again from scratch: it must not come back
+    store.clear_plans(store.connect(db, autocommit=True))  # plan again from scratch: it must not come back
     assert local_starts(get(client), "Office hours") == ["Fri 08:00"]
     assert local_starts(get(client, "2026-11-23"), "Office hours") == ["Tue 08:00", "Fri 08:00"]
 
@@ -1337,7 +1337,7 @@ def test_an_item_made_to_repeat_becomes_the_first_occurrence(client: TestClient,
     [block] = blocks_titled(week, "Chemistry lab")
     assert block["item_id"] == lab and block["series_id"] is not None  # same item, now an occurrence
     assert local_starts(get(client, "2026-11-23"), "Chemistry lab")[0].startswith("Wed")
-    conn = store.connect(db)
+    conn = store.connect(db, autocommit=True)
     assert not store.hand_edited(conn, UUID(lab))  # rebuilt from the template, so series edits reach it
     assert client.get(f"/api/items/{lab}").json()["series_id"] == block["series_id"]
 
@@ -1357,7 +1357,7 @@ def test_an_item_off_the_repeat_days_is_kept_as_it_is(client: TestClient, db: Pa
     assert lab in [b["item_id"] for b in blocks_titled(week, "Chemistry lab")]
     later = local_starts(get(client, "2026-11-23"), "Chemistry lab")
     assert len(later) == 1 and later[0].startswith("Thu")
-    assert store.hand_edited(store.connect(db), UUID(lab))
+    assert store.hand_edited(store.connect(db, autocommit=True), UUID(lab))
 
 
 def test_a_past_item_can_be_made_to_repeat_from_its_own_date(client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1367,7 +1367,7 @@ def test_a_past_item_can_be_made_to_repeat_from_its_own_date(client: TestClient,
     week = repeat(client, lab, **LAB_WEEKLY)
 
     assert [b["item_id"] for b in blocks_titled(week, "Chemistry lab")] == [lab]  # its session stays
-    assert store.hand_edited(store.connect(db), UUID(lab))  # it already happened, so it's kept as it was
+    assert store.hand_edited(store.connect(db, autocommit=True), UUID(lab))  # it already happened, so it's kept as it was
     assert len(blocks_titled(get(client, "2026-11-23"), "Chemistry lab")) == 1
     # Any other start in the past is refused, as for a new series.
     other = item_titled(client, "Study group")

@@ -100,6 +100,7 @@ def import_week(path: Path, db: Path, replace: bool = False) -> str:
         replaced, first = store.import_source(
             conn, source, week.settings, week.work_frames, contents.items, contents.constraints, contents.series
         )
+        conn.commit()  # the whole import is one transaction; closing without this drops it
     finally:
         conn.close()
     if first:

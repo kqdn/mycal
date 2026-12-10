@@ -34,7 +34,7 @@ def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Clock:
     monkeypatch.setenv(store.DB_ENV, str(path))
     clock = Clock()
     monkeypatch.setattr(api, "now", clock)
-    conn = store.connect(path)
+    conn = store.connect(path, autocommit=True)
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     conn.close()
@@ -157,7 +157,7 @@ def test_reordering_and_adding_subtasks_keep_the_chain(client: TestClient) -> No
     response = client.post(f"/api/projects/{project['id']}/subtasks?week={WEEK}", json={"title": "Submit", "estimate_min": 15})
     assert response.status_code == 201, response.text
 
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     deps = {s.title: s.depends_on for s in store.list_subtasks(conn, UUID(project["id"]))}
     submit = next(s.id for s in store.list_subtasks(conn, UUID(project["id"])) if s.title == "Submit")
     assert deps == {"Build": [], "Design": [build], "Write up": [design], "Submit": [write]}
@@ -171,7 +171,7 @@ def test_reordering_and_adding_subtasks_keep_the_chain(client: TestClient) -> No
 
 def test_not_in_order_means_no_chain(client: TestClient) -> None:
     added(client, lab(in_order=False))
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     [project] = store.list_projects(conn)
     assert all(s.depends_on == [] for s in store.list_subtasks(conn, project.id))
 
@@ -185,7 +185,7 @@ def test_deleting_a_project_deletes_its_subtasks(client: TestClient) -> None:
     assert response.status_code == 200, response.text
     assert response.json()["blocks"] == []
     assert client.get("/api/projects").json() == []
-    assert store.list_items(store.connect(store.db_path())) == []
+    assert store.list_items(store.connect(store.db_path(), autocommit=True)) == []
 
 
 def test_deleting_a_project_with_history_archives_it(client: TestClient, clock: Clock) -> None:
@@ -216,7 +216,7 @@ def test_a_project_is_changed_on_its_own_page_not_as_an_item(client: TestClient)
 
 def test_projects_stay_out_of_planning(client: TestClient) -> None:
     added(client, lab(subtasks=[]))
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     assert store.list_items(conn) == []
     [project] = store.list_projects(conn)
     assert project.flex_preset is FlexPreset.PROJECT
@@ -260,7 +260,7 @@ def test_one_edit_changes_adds_and_removes_subtasks(client: TestClient) -> None:
     assert [(s["title"], s["estimate_min"]) for s in project["subtasks"]] == [
         ("Build it", 120), ("Proofread", 30), ("Write up", 60),
     ]
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     assert store.get_item(conn, UUID(design["id"])) is None  # deleted: it had no history
     by_title = {s.title: s for s in store.list_subtasks(conn, UUID(project["id"]))}
     assert by_title["Proofread"].depends_on == [by_title["Build it"].id]

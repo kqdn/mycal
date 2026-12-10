@@ -24,7 +24,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(store.DB_ENV, str(path))
     monkeypatch.setattr(api, "now", lambda: BEFORE_THE_WEEK)
     import_week(EXAMPLE, path)
-    conn = store.connect(path)
+    conn = store.connect(path, autocommit=True)
     for series in store.list_series(conn):  # keep later weeks empty, as in the API tests
         store.put_series(conn, replace(series, end_date=date(2026, 11, 22)))
     conn.close()
@@ -45,7 +45,7 @@ def titles(blocks: list[dict]) -> set[str]:
 
 
 def stored_titles(db: Path) -> set[str]:
-    return {i.title for i in store.list_items(store.connect(db))}
+    return {i.title for i in store.list_items(store.connect(db, autocommit=True))}
 
 
 def get(client: TestClient, week: str = WEEK) -> dict:
@@ -168,7 +168,7 @@ def test_an_occurrence_edited_in_a_proposal_is_marked_only_once_accepted(client:
     changed = form | {"title": "Renamed", "propose": True}
 
     def marked() -> bool:
-        return store.hand_edited(store.connect(db), UUID(occurrence["item_id"]))
+        return store.hand_edited(store.connect(db, autocommit=True), UUID(occurrence["item_id"]))
 
     response = client.put(f"/api/items/{occurrence['item_id']}", params={"week": WEEK}, json=changed)
     assert response.status_code == 200, response.text

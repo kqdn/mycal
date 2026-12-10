@@ -37,7 +37,7 @@ def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Clock:
     monkeypatch.setenv(store.DB_ENV, str(path))
     clock = Clock()
     monkeypatch.setattr(api, "now", clock)
-    conn = store.connect(path)
+    conn = store.connect(path, autocommit=True)
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     conn.close()
@@ -50,7 +50,7 @@ def client(clock: Clock) -> TestClient:
 
 
 def add(item: Item) -> Item:
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     store.put_item(conn, item)
     store.clear_plans(conn)
     conn.close()
@@ -106,7 +106,7 @@ def answered(client: TestClient, block_id: str, answer: str, **fields: object) -
 
 
 def stored_block(block_id: str) -> object:
-    [block] = [b for b in store.list_blocks(store.connect(store.db_path())) if b.id == UUID(block_id)]
+    [block] = [b for b in store.list_blocks(store.connect(store.db_path(), autocommit=True)) if b.id == UUID(block_id)]
     return block
 
 
@@ -235,7 +235,7 @@ def test_no_with_catch_up_adds_a_catch_up_item(client: TestClient, clock: Clock)
 
     answered(client, asking["block_id"], "no")
 
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     [catch_up] = [i for i in store.list_items(conn) if i.catch_up_of == UUID(asking["block_id"])]
     assert (catch_up.title, catch_up.estimate_min, catch_up.flex_preset) == ("Catch up: Lecture", 75, FlexPreset.BEFORE_DEADLINE)
     assert catch_up.deadline == local(23, 12)  # no next lecture or dependent item: a week after the answer
@@ -246,7 +246,7 @@ def test_no_with_catch_up_adds_a_catch_up_item(client: TestClient, clock: Clock)
 def test_a_catch_up_is_due_before_the_series_next_occurrence(client: TestClient, clock: Clock) -> None:
     from mycal.model import ItemTemplate, Rule, Series
 
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     template = ItemTemplate(FlexPreset.EXACT, {"start_time": time(10), "end_time": time(11)}, checkable=True,
                             on_miss=OnMiss.CATCH_UP)
     series = Series("Lecture", Rule("weekly", weekdays=[0, 2]), LA, local(16, 0).astimezone(ZONE).date(), template=template)
@@ -258,7 +258,7 @@ def test_a_catch_up_is_due_before_the_series_next_occurrence(client: TestClient,
 
     answered(client, asking["block_id"], "no")
 
-    [catch_up] = [i for i in store.list_items(store.connect(store.db_path())) if i.catch_up_of is not None]
+    [catch_up] = [i for i in store.list_items(store.connect(store.db_path(), autocommit=True)) if i.catch_up_of is not None]
     assert catch_up.deadline == local(18, 10)  # Wednesday's lecture
 
 
@@ -270,7 +270,7 @@ def test_a_catch_up_for_work_with_a_deadline_is_due_by_that_deadline(client: Tes
     shown = preview(client, first["id"], "no")
     answered(client, first["id"], "no")
 
-    [catch_up] = [i for i in store.list_items(store.connect(store.db_path())) if i.catch_up_of is not None]
+    [catch_up] = [i for i in store.list_items(store.connect(store.db_path(), autocommit=True)) if i.catch_up_of is not None]
     assert catch_up.deadline == local(20, 17)  # Friday, not a week from now
     assert shown["due_reason"] == "Essay is due"
 
@@ -319,7 +319,7 @@ def test_changing_a_catch_up_answer_drops_the_catch_up(client: TestClient, clock
 
     answered(client, asking["block_id"], "yes")
 
-    assert [i for i in store.list_items(store.connect(store.db_path())) if i.catch_up_of is not None] == []
+    assert [i for i in store.list_items(store.connect(store.db_path(), autocommit=True)) if i.catch_up_of is not None] == []
 
 
 def test_deleting_a_catch_up_item_marks_the_missed_block_skipped(client: TestClient, clock: Clock) -> None:
@@ -328,7 +328,7 @@ def test_deleting_a_catch_up_item_marks_the_missed_block_skipped(client: TestCli
     clock.moment = local(16, 12)
     [asking] = pending(client)
     answered(client, asking["block_id"], "no")
-    [catch_up] = [i for i in store.list_items(store.connect(store.db_path())) if i.catch_up_of is not None]
+    [catch_up] = [i for i in store.list_items(store.connect(store.db_path(), autocommit=True)) if i.catch_up_of is not None]
 
     response = client.delete(f"/api/items/{catch_up.id}?week={WEEK}")
 
@@ -356,7 +356,7 @@ def test_a_preview_shows_the_catch_up_item_and_saves_nothing(client: TestClient,
     assert (form["title"], form["preset"], form["estimate_min"]) == ("Catch up: Lecture", "before_deadline", 75)
     assert (form["deadline_date"], form["deadline_time"]) == ("2026-11-23", "12:00:00")
     assert [p["block_id"] for p in pending(client)] == [asking["block_id"]]
-    assert all(i.catch_up_of is None for i in store.list_items(store.connect(store.db_path())))
+    assert all(i.catch_up_of is None for i in store.list_items(store.connect(store.db_path(), autocommit=True)))
 
 
 def test_a_preview_of_a_reschedule_or_an_ask_without_a_choice(client: TestClient, clock: Clock) -> None:
@@ -390,11 +390,11 @@ def test_answering_with_a_changed_catch_up_item_uses_it(client: TestClient, cloc
 
     answered(client, asking["block_id"], "no", action="catch_up", catch_up=changed)
 
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     [catch_up] = [i for i in store.list_items(conn) if i.catch_up_of == UUID(asking["block_id"])]
     assert (catch_up.title, catch_up.estimate_min) == ("Watch the recording", 90)
     answered(client, asking["block_id"], "yes")
-    assert [i for i in store.list_items(store.connect(store.db_path())) if i.catch_up_of is not None] == []
+    assert [i for i in store.list_items(store.connect(store.db_path(), autocommit=True)) if i.catch_up_of is not None] == []
 
 
 def test_a_changed_catch_up_is_refused_when_nothing_is_caught_up(client: TestClient, clock: Clock) -> None:
@@ -475,7 +475,7 @@ def test_adding_with_too_few_days_left_asks_first(client: TestClient, clock: Clo
 
     asked = client.post("/api/items", json=WORKOUT)
     assert (asked.status_code, asked.json()["detail"]) == (409, TUESDAY_MESSAGE)
-    assert store.list_items(store.connect(store.db_path())) == []  # nothing saved
+    assert store.list_items(store.connect(store.db_path(), autocommit=True)) == []  # nothing saved
 
     added = client.post("/api/items", json=WORKOUT | {"accept_shortfall": True})
     assert added.status_code == 201, added.text
@@ -500,7 +500,7 @@ def test_a_shortfall_from_viewing_shows_a_banner_until_accepted(client: TestClie
 
 
 def test_a_missed_session_with_no_day_left_asks_first(client: TestClient, clock: Clock) -> None:
-    store_conn = store.connect(store.db_path())
+    store_conn = store.connect(store.db_path(), autocommit=True)
     store.put_item(
         store_conn,
         Item("Workout", FlexPreset.DAYS, preset_params={"week": local(16, 0).astimezone(ZONE).date(), "weekdays": [0, 2, 4]},
@@ -536,7 +536,7 @@ def test_deleting_an_item_with_history_archives_it(client: TestClient, clock: Cl
     assert [(b["id"], b["status"], b["deleted"], b["editable"]) for b in left] == [(first["id"], "done", True, False)]
     assert all(u["id"] != str(work.id) for u in response.json()["unscheduled"])
     assert all(p["block_id"] != first["id"] for p in pending(client))
-    conn = store.connect(store.db_path())
+    conn = store.connect(store.db_path(), autocommit=True)
     assert store.is_archived(conn, work.id) and store.get_item(conn, work.id) is not None
     kept = [b for b in store.list_blocks(conn, include_archived=True) if b.item_id == work.id]
     assert [str(b.id) for b in kept] == [first["id"]]  # the done session stays, the ones ahead are gone
@@ -549,7 +549,7 @@ def test_deleting_an_item_without_history_deletes_it(client: TestClient, clock: 
 
     client.delete(f"/api/items/{work.id}?week={WEEK}")
 
-    assert store.get_item(store.connect(store.db_path()), work.id) is None
+    assert store.get_item(store.connect(store.db_path(), autocommit=True), work.id) is None
 
 
 # Check-in fields in the item dialog
