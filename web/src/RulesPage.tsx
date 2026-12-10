@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { listFrames, listRules, loadWeek, WeekError } from './api'
 import { FrameDialog } from './FrameDialog'
+import { BackIcon } from './icons'
 import type { Draft } from './draft'
 import { frameDetail, frameLabel, type FrameForm, type FrameOut } from './frameForm'
 import { RuleDialog } from './RuleDialog'
@@ -10,6 +11,7 @@ import { useShortcuts } from './useShortcuts'
 
 interface Props {
   week: DateString // the week last viewed; changes return it and the Week tab shows it
+  onBack: () => void // the phone layout's "Week" back link
   // A change was made as a proposal: show it on the Week tab, with the form for Back to edit (null after a delete).
   onChanged: (draft: Draft | null) => void
   resume?: Draft | null // Back to edit: open this frame or rule dialog as it was
@@ -20,7 +22,7 @@ type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { 
 type Focus = { section: 'frame' | 'rule'; ids: Set<string>; edited?: string; deleted: boolean }
 
 /** The Frames and rules page (web/DESIGN.md, "Frames and rules"). */
-export function RulesPage({ week, onChanged, resume, onResumed }: Props) {
+export function RulesPage({ week, onBack, onChanged, resume, onResumed }: Props) {
   const [frames, setFrames] = useState<Load<FrameOut>>({ status: 'loading' })
   const [rules, setRules] = useState<Load<RuleOut>>({ status: 'loading' })
   const [reload, setReload] = useState(0)
@@ -105,7 +107,12 @@ export function RulesPage({ week, onChanged, resume, onResumed }: Props) {
     <main className="content">
       <div className="title-row">
         <div className="title-block">
-          <span className="eyebrow">Your planner</span>
+          <span className="eyebrow desktop-only">Your planner</span>
+          {/* Phones reach this page from the Week page's sliders button, so they get a way back. */}
+          <button type="button" className="back-link phone-only" onClick={onBack}>
+            <BackIcon />
+            Week
+          </button>
           <h1 className="page-title">Frames and rules</h1>
         </div>
       </div>

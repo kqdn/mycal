@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { shortcutFor, type Action, type View } from './shortcuts'
+import { matchesMedia, TOUCH_QUERY } from './usePhone'
 
 /**
  * Calls `handle` with each shortcut pressed on the page. `handle` returns true
@@ -15,6 +16,8 @@ export function useShortcuts(view: View, handle: (action: Action) => boolean): v
   })
 
   useEffect(() => {
+    // A touch screen with no mouse has no shortcuts (web/DESIGN.md, "Keyboard shortcuts").
+    if (matchesMedia(TOUCH_QUERY)) return
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       const action = shortcutFor(event, {

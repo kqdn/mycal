@@ -2242,3 +2242,109 @@ button.project-card:hover {
   align-self: flex-start;
   margin-top: 8px;
 }
+
+/* The bottom tab bar (DESIGN.md, Phone layout): only shown in the phone layout below. */
+
+.bottom-bar {
+  display: none;
+}
+
+/* Desktop never shows the phone layout's extra pieces (the sliders button, the rules page's back link). */
+@media (min-width: 641px) {
+  .phone-only {
+    display: none;
+  }
+}
+
+/* A touch screen with no mouse has no keyboard shortcuts, so no "?" button (DESIGN.md, Keyboard shortcuts). */
+@media (hover: none) and (pointer: coarse) {
+  .help-button {
+    display: none;
+  }
+}
+
+/* Phone layout (web/DESIGN.md, "Phone layout") */
+
+@media (max-width: 640px) {
+  .desktop-only,
+  .top-bar {
+    display: none;
+  }
+
+  /* Room for the notch and status bar on top, the tab bar and home indicator below. */
+  .content {
+    padding: calc(20px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+      calc(96px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+
+  .push-spike {
+    margin: calc(12px + env(safe-area-inset-top)) 20px 0;
+  }
+
+  .push-spike + .content,
+  .push-spike + * + .content {
+    padding-top: 16px;
+  }
+
+  .bottom-bar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 4px max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(8px, env(safe-area-inset-left));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  /* A dialog covers the page; the bar never floats over it or over the keyboard. */
+  html:has(dialog[open]) .bottom-bar {
+    display: none;
+  }
+
+  .bottom-tab {
+    min-height: 56px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 0;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .bottom-tab.active {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .bottom-tab:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* New: an accent circle with a white plus, the same 24px as the other icons. */
+  .bottom-new {
+    width: 22px;
+    height: 22px;
+    margin: 1px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: var(--accent-contrast);
+  }
+
+  .bottom-tab:has(.bottom-new) {
+    color: var(--text);
+  }
+}

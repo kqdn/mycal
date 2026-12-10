@@ -20,7 +20,10 @@ import {
   type CheckIn,
   type Week,
 } from './api'
+import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
+import { SlidersIcon } from './icons'
+import { newAction } from './nav'
 import { PushSpike } from './PushSpike'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
@@ -492,6 +495,17 @@ export default function App() {
     setView(next)
   }
 
+  /** The bottom bar's New (phone layout): New project on Projects, else New item on the Week page. */
+  function newFromBar() {
+    const action = newAction(view)
+    if (action.kind === 'newProject') {
+      setAddingProject(true)
+      return
+    }
+    if (action.switchToWeek) show('week')
+    setAdding(true)
+  }
+
   const tab = (name: View, label: string) => (
     <a
       className={view === name ? 'tab active' : 'tab'}
@@ -548,12 +562,20 @@ export default function App() {
           )}
         </div>
       </nav>
+      <BottomBar
+        view={view}
+        hrefFor={(name) => urlFor(name, weekStart)}
+        onShow={show}
+        onNew={newFromBar}
+        newBlocked={waiting ? 'Accept or Discard the proposed change first' : null}
+      />
       <PushSpike />
       <ShortcutsHelp />
 
       {view === 'rules' && (
         <RulesPage
           week={weekStart}
+          onBack={() => show('week')}
           onChanged={(from) => {
             // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
             setDraft(from)
@@ -672,6 +694,15 @@ export default function App() {
               />
             )}
             <div className="week-nav">
+              <button
+                type="button"
+                className="icon-button phone-only"
+                onClick={() => show('rules')}
+                aria-label="Frames and rules"
+                title="Frames and rules"
+              >
+                <SlidersIcon />
+              </button>
               <button type="button" className="icon-button" onClick={() => go(-7)} aria-label="Previous week">
                 <Chevron direction="left" />
               </button>

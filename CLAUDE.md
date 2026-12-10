@@ -41,6 +41,7 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 
 - Install dependencies (needs Node.js): `npm install`
 - Week page (start the API first): `npm run dev`, then open http://localhost:5173/?week=<week-start>. Without `?week=` it shows this week. Today: http://localhost:5173/?view=today. Projects: http://localhost:5173/?view=projects. Work frames and rules: http://localhost:5173/?view=rules
+- Check the phone layout on an iPhone on the same Wi-Fi: `npm run dev -- --host` (the API stays on 127.0.0.1 behind the Vite proxy), then open `http://<mac-ip>:5173` in Safari. The Mac's address: `ipconfig getifaddr en0`. Add it to the Home Screen to see the safe areas and status bar as the installed app does (push doesn't work there: it isn't HTTPS)
 - Run tests: `npm test`
 - Type-check and build: `npm run build`
 - Lint: `npm run lint`

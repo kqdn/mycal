@@ -553,9 +553,23 @@ The prototype's Project screen, adapted to the desktop page. A project is work s
 - **Saving:** the whole project goes as one change, so it comes back as one new plan. The page switches to Week, where the compare view shows it to accept or discard. While a new plan waits, New project and Edit project are disabled and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before changing projects."
 - **Elsewhere:** a subtask's details popover adds "Part of Lab report", and its Today row reads "Lab report · 2h". A subtask is changed or deleted alone through its popover like any item.
 
+## Phone layout (between Milestone 11 steps a and b)
+
+The prototype's phone screens (Today, Check-in, Project), for the installed app on an iPhone. It restyles what exists, in the same tokens, fonts and cards. Desktop doesn't change.
+
+- **Breakpoint:** 640px wide or less, the same width as the narrow rules above for the top bar, content and dialogs. CSS does the layout in one "Phone layout" section at the end of `index.css`. Markup only differs where it has to, through `usePhone()` (`src/usePhone.ts`, the same query). A test keeps the two widths the same.
+- **Safe areas:** the viewport has `viewport-fit=cover`. Content pads by `env(safe-area-inset-*)`, so nothing sits under the notch, the status bar or the home indicator. The status bar style is `default` (dark text on a light bar). `black-translucent` would put white text on the off-white page. `theme-color` is the page background. Whether the installed iOS app uses it, and whether a seam shows between the status bar and the page, is checked on the iPhone.
+- **Content:** 20px side padding (or the safe area, if wider), 20px plus the top safe area above, and room below for the tab bar.
+- **Top bar:** hidden. **Bottom tab bar** instead, fixed to the bottom: `--surface`, a 1px `--border` top edge, four equal items at least 56px tall, padded by the bottom safe area. Each item is a 24px icon (drawn inline in `src/icons.tsx`, 1.8px strokes in `currentColor`) over a 12px / 500 label: Today, Week, Projects, New. The lit item is `--accent` and 600. Frames and rules lights Week. New is a 22px `--accent` circle with a white plus, labeled in `--text`.
+  - **New:** New project on Projects, New item on Week. On Today and Frames and rules it switches to Week and opens New item there, since the dialog needs the loaded week and the new plan shows there anyway. Disabled, with the same tooltip, while a new plan waits.
+  - **While a dialog is open** the bar is hidden, so it never sits on a dialog or floats above the keyboard.
+- **Frames and rules:** no tab. A 44px icon button with a sliders icon ("Frames and rules") sits before the week arrows in the Week page's title row. The page's eyebrow becomes a "‹ Week" back link (as the Projects page's "All projects").
+- **Week:** no phone screen yet. The grid keeps its 840px minimum width and scrolls sideways inside its card. A one-day view is an open question in the PRD.
+- **Notifications spike banner:** sits under the top safe area.
+
 ## Keyboard shortcuts
 
-Draft by Claude, for Kaden to review. Single keys, no combinations to learn.
+Draft by Claude, for Kaden to review. Single keys, no combinations to learn. **Touch screens** (`(hover: none) and (pointer: coarse)`, a phone or a tablet without a mouse) have no shortcuts and no "?" button.
 
 | Key | Does | Where |
 | --- | --- | --- |
