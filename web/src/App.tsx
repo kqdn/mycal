@@ -20,10 +20,11 @@ import {
   type CheckIn,
   type Week,
 } from './api'
+import { CheckInBanner } from './CheckInBanner'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
-import { bannerTitle, pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
-import { weekAfterDelete, whenLine } from './itemDetails'
+import { pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
+import { weekAfterDelete } from './itemDetails'
 import { formAt, formFrom, toRequest, type ItemForm } from './itemForm'
 import { ItemPopover, type PopoverTarget, type Scope } from './ItemPopover'
 import { NewItemDialog } from './NewItemDialog'
@@ -32,6 +33,7 @@ import { ChangesCard, CompareControls } from './ProposalBanner'
 import { MoveChoice } from './MoveChoice'
 import { formFromSeries, toSeriesRequest } from './repeatForm'
 import { RulesPage } from './RulesPage'
+import { TodayPage } from './TodayPage'
 import { ShortcutsHelp } from './ShortcutsHelp'
 import { scrollMinuteFor } from './layout'
 import { addDays, estimateLabel, mondayOf, today, toLocal, weekTitle, type DateString } from './time'
@@ -41,7 +43,7 @@ import { WeekGrid, type Compare } from './WeekGrid'
 type Problem = { title: string; body: string }
 type Result = { status: 'error'; problem: Problem } | { status: 'ready'; week: Week }
 type State = { status: 'loading' } | Result
-type View = 'week' | 'rules'
+type View = 'today' | 'week' | 'rules'
 
 /** The week in the URL (?week=2026-11-16), or this week's Monday. */
 function weekFromUrl(): DateString {
@@ -49,13 +51,14 @@ function weekFromUrl(): DateString {
   return param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? mondayOf(param) : mondayOf(today())
 }
 
-/** The page in the URL: ?view=rules is Frames and rules, anything else the week. */
+/** The page in the URL: ?view=today is Today, ?view=rules Frames and rules, anything else the week. */
 function viewFromUrl(): View {
-  return new URLSearchParams(window.location.search).get('view') === 'rules' ? 'rules' : 'week'
+  const param = new URLSearchParams(window.location.search).get('view')
+  return param === 'today' || param === 'rules' ? param : 'week'
 }
 
 function urlFor(view: View, weekStart: DateString): string {
-  return view === 'rules' ? `?view=rules&week=${weekStart}` : `?week=${weekStart}`
+  return view === 'week' ? `?week=${weekStart}` : `?view=${view}&week=${weekStart}`
 }
 
 export default function App() {
@@ -184,11 +187,15 @@ export default function App() {
   }, [])
 
   // Frames and rules reach every week, so the Week page fetches its week again
-  // each time it is shown after that page.
+  // each time it is shown after that page. Today saves into this week only, so
+  // coming back from it reloads the viewed week without dropping what's in memory.
   const lastView = useRef(view)
   useEffect(() => {
     if (view === 'week' && lastView.current === 'rules') {
       clearWeekCache()
+      setResult(undefined)
+      setReload((n) => n + 1)
+    } else if (view === 'week' && lastView.current === 'today') {
       setResult(undefined)
       setReload((n) => n + 1)
     }
@@ -476,6 +483,7 @@ export default function App() {
   return (
     <>
       <nav className="top-bar" aria-label="Main">
+        {tab('today', 'Today')}
         {tab('week', 'Week')}
         {tab('rules', 'Frames and rules')}
         <div className="top-bar-actions">
@@ -504,6 +512,19 @@ export default function App() {
       <ShortcutsHelp />
 
       {view === 'rules' && <RulesPage week={weekStart} onChanged={() => show('week')} />}
+
+      {view === 'today' && (
+        <TodayPage
+          checkIns={checkIns}
+          reload={reload}
+          onSaved={() => {
+            // Any change can add or settle check-ins.
+            lastPending.current = null
+            refreshCheckIns()
+          }}
+          onShowWeek={() => show('week')}
+        />
+      )}
 
       {view === 'week' && adding && state.status === 'ready' && (
         <NewItemDialog
@@ -582,34 +603,13 @@ export default function App() {
           {notice && state.status === 'ready' && (
             <Banner title="Proposed change dropped" body={notice} onDismiss={() => setDismissedNotice(state.week)} />
           )}
-          {state.status === 'ready' && checkIns.length > 0 && (
-            <section className="banner check-in-banner" aria-labelledby="check-in-banner-title">
-              <p className="banner-title" id="check-in-banner-title">
-                {bannerTitle(checkIns.length)}
-              </p>
-              <ul className="check-in-list">
-                {checkIns.map((checkIn) => (
-                  <li key={checkIn.block_id} className="check-in-row">
-                    <div className="row-text">
-                      <span className="row-title">{checkIn.title}</span>
-                      <span className="row-sub">
-                        {whenLine(checkIn, state.week.timezone)}
-                        {checkIn.status !== 'planned' && ' · Waiting for your choice'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      disabled={waiting}
-                      title={waiting ? 'Accept or Discard the proposed change first' : undefined}
-                      onClick={() => setCheckingIn(checkIn)}
-                    >
-                      Check in
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
+          {state.status === 'ready' && (
+            <CheckInBanner
+              checkIns={checkIns}
+              timezone={state.week.timezone}
+              blocked={waiting ? 'Accept or Discard the proposed change first' : null}
+              onCheckIn={setCheckingIn}
+            />
           )}
           {state.status === 'loading' && <p className="loading">Loading...</p>}
           {state.status === 'error' && <Banner {...state.problem} />}

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { shortcutFor, type Action } from './shortcuts'
+import { shortcutFor, type Action, type View } from './shortcuts'
 
 /**
  * Calls `handle` with each shortcut pressed on the page. `handle` returns true
@@ -7,7 +7,7 @@ import { shortcutFor, type Action } from './shortcuts'
  * Whether a dialog or the item popover is open is read from the page at the
  * moment of the key press, so no component has to pass that state around.
  */
-export function useShortcuts(view: 'week' | 'rules', handle: (action: Action) => boolean): void {
+export function useShortcuts(view: View, handle: (action: Action) => boolean): void {
   // The latest handler, so the listener is added once but always sees current state.
   const latest = useRef(handle)
   useEffect(() => {

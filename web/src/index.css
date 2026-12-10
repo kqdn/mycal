@@ -1835,3 +1835,196 @@ kbd {
     width: 100%;
   }
 }
+
+
+/* Today view (DESIGN.md, Today view) */
+
+.today-column {
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.waiting-banner {
+  align-items: center;
+}
+
+.progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.progress-label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.progress-track {
+  height: 8px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: 4px;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+}
+
+.today-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.today-row {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.today-time {
+  width: 64px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.today-start {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.today-end {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.today-block {
+  flex: 1;
+  min-width: 0;
+  min-height: 64px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 6px 14px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--block-flex-border);
+  background: var(--block-flex-bg);
+}
+
+.today-block .row-text {
+  gap: 2px;
+}
+
+.today-title {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.today-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.today-block.fixed {
+  background: var(--block-fixed-bg);
+  border-color: var(--block-fixed-bg);
+}
+
+.today-block.fixed .today-title {
+  color: var(--block-fixed-text);
+}
+
+.today-block.fixed .today-sub {
+  color: var(--block-fixed-sub);
+}
+
+.today-block.done {
+  background: var(--block-done-bg);
+  border-color: var(--block-done-border);
+}
+
+.today-block.done .today-title {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.today-block.missed {
+  background: var(--bg);
+  border: 1px dashed var(--block-done-border);
+}
+
+.today-block.missed .today-title {
+  color: var(--text-muted);
+}
+
+/* The checkbox circle (DESIGN.md, Controls): a 44px hit area around a 24px circle. */
+.check-circle {
+  flex-shrink: 0;
+  width: var(--tap);
+  height: var(--tap);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.check-circle:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.check-ring {
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 2px solid var(--checkbox-border);
+  border-radius: 50%;
+}
+
+.today-block.fixed .check-ring {
+  border-color: var(--block-fixed-sub);
+}
+
+.check-circle:not(:disabled):hover .check-ring {
+  background: var(--accent-tint);
+}
+
+.check-done {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+/* Missed: a dashed ring, like a missed block's border. */
+.check-missed {
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 2px dashed var(--block-done-border);
+  border-radius: 50%;
+}

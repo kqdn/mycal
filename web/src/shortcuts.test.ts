@@ -13,14 +13,20 @@ function press(key: string, changes: Partial<KeyPress> = {}): KeyPress {
 
 const WEEK: Where = { view: 'week', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
 const RULES: Where = { view: 'rules', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
+const TODAY: Where = { ...RULES, view: 'today' }
 const POPOVER: Where = { ...WEEK, popoverOpen: true, anyPopoverOpen: true }
 
 const on = (key: string, where: Where = WEEK, changes: Partial<KeyPress> = {}) => shortcutFor(press(key, changes), where)
 
 describe('shortcutFor', () => {
-  it('switches tabs with 1 and 2 from either page', () => {
-    expect(on('1', RULES)).toEqual({ type: 'tab', view: 'week' })
-    expect(on('2', WEEK)).toEqual({ type: 'tab', view: 'rules' })
+  it('switches tabs with 1, 2 and 3 from any page', () => {
+    expect(on('1', RULES)).toEqual({ type: 'tab', view: 'today' })
+    expect(on('2', TODAY)).toEqual({ type: 'tab', view: 'week' })
+    expect(on('3', WEEK)).toEqual({ type: 'tab', view: 'rules' })
+  })
+
+  it("keeps the Week and Frames and rules keys off the Today page", () => {
+    expect([on('n', TODAY), on('k', TODAY), on('t', TODAY), on('f', TODAY), on('r', TODAY)]).toEqual(Array(5).fill(null))
   })
 
   it('moves between weeks with the arrows and with K and J', () => {
@@ -119,6 +125,6 @@ describe('isTyping', () => {
 describe('SHORTCUTS', () => {
   it('lists every key shortcutFor knows', () => {
     const listed = SHORTCUTS.flatMap((s) => s.keys).map((k) => k.toLowerCase())
-    expect(listed).toEqual(expect.arrayContaining(['1', '2', 'n', '←', 'k', '→', 'j', 't', 'e', 'delete', 'd', 'f', 'r', '?']))
+    expect(listed).toEqual(expect.arrayContaining(['1', '2', '3', 'n', '←', 'k', '→', 'j', 't', 'e', 'delete', 'd', 'f', 'r', '?']))
   })
 })

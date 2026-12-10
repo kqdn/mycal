@@ -37,7 +37,7 @@ Use Inter for everything and Space Grotesk only for page titles. Load both in `i
 
 ## Page layout
 
-- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Week" and "Frames and rules" (see Frames and rules), with the "New item" primary button on the right on the Week page. Add "Today" and "Projects" when those features are built.
+- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Today", "Week" and "Frames and rules" (see Today view and Frames and rules), with the "New item" primary button on the right on the Week page. Add "Projects" when it is built.
 - **Content:** max-width 1280px, centered, 24px top and bottom padding, 32px side padding, 16px gap between sections.
 - **Title row:** the eyebrow and page title stacked on the left (2px gap). On the right, the previous and next week buttons (icon buttons, see Controls) with 4px between them. The two sides are aligned to their bottom edge.
 
@@ -514,13 +514,31 @@ Shown under their field in 12px `--attention-strong`, with the field's border in
 
 Under 600px: the content's side padding drops to 16px, the section header stacks (the add button goes under the description, full width), and dialogs follow the Add item dialog's narrow rules. The weekday picker's buttons shrink to fit (the 44px height stays).
 
+## Today view (Milestone 10)
+
+The prototype's Today screen, adapted from a phone to the desktop page. It shows the day as a list, ticks sessions off, and fills a daily bar.
+
+- **Tab and URL:** "Today", the first tab, at `?view=today`. With no `view` param the page still opens on Week, so old links keep working.
+- **Day:** today in the planner's timezone, from this week's data. The page loads this week itself, so it shows today whichever week the Week page is on. Coming back to Week reloads the viewed week.
+- **Title row:** eyebrow "Today", page title the whole date, "Tuesday, Nov 17". No arrows: it is always today.
+- **Column:** at most 720px wide, left-aligned, with a 16px gap. In order: any banners, the progress card, the check-in banner (as on the Week page), then "Schedule".
+- **Progress card:** `--surface`, 1px `--border`, radius `--radius-card`, 14px 16px padding, a 10px gap. The label (15px / 600) then the progress bar (see Controls). The label is "2 of 5 sessions done", "All 5 sessions done", "Today's session is done", or "Nothing to check off today" (with no bar). It counts today's checkable sessions; partly done ones don't count as done, and sessions without check-ins aren't counted.
+- **Rows:** one per block that starts today, in start order, 8px apart. On the left, a 64px time column: the start (13px / 600) over the end (12px `--text-muted`). On the right, the block: at least 64px tall, radius `--radius-input`, 6px 4px 6px 14px padding, colored like its kind in the grid (Fixed, Placed, Done crossed out, Missed dashed). Its title (15px / 600, one line with an ellipsis) over a 12px line: "Fixed", "1h", "Session 2 of 4 · 1h", "Partly done: 30m of 1h", "Missed", "No answer".
+- **The circle** (see Controls) at the right of a checkable block:
+  - **Not answered:** an empty circle. Clicking it marks the block done, the same as a check-in Yes, and saves right away. A work session can be ticked any time today, even before it starts: it then moves to end at the last slot boundary at or before now, keeping its length, so its planned spot frees up for the rest of the day. A fixed event's circle is disabled (at 45% opacity, tooltip "You can check it off once it starts") until it starts.
+  - **Done or partly done:** the filled check. **Missed or no answer:** a dashed 24px ring. Either opens the check-in dialog to change the answer.
+  - Blocks without check-ins have no circle.
+- **A new plan waiting:** check-ins and circles are disabled, and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before checking things off.", with a "Go to Week" secondary button.
+- **Errors:** a failed tick shows the attention banner "Couldn't mark Essay done" with the server's sentence and a close button.
+- **Empty day:** a card with one row, "Nothing planned today."
+
 ## Keyboard shortcuts
 
 Draft by Claude, for Kaden to review. Single keys, no combinations to learn.
 
 | Key | Does | Where |
 | --- | --- | --- |
-| 1 / 2 | Week tab / Frames and rules tab | Anywhere |
+| 1 / 2 / 3 | Today tab / Week tab / Frames and rules tab | Anywhere |
 | N | New item | Week page |
 | ← or K / → or J | Previous / next week | Week page |
 | T | This week | Week page |
@@ -548,8 +566,8 @@ Draft by Claude, for Kaden to review. Single keys, no combinations to learn.
 - **Text input** (Milestone 3): 48px tall, `--surface`, 1px `--border`, radius `--radius-input`, 0 14px padding, 16px text. Its label sits above it with a 6px gap, at 13px / 600.
 - **Dropdown list option:** at least 44px tall, 15px text, 1px `--divider` between options. The selected option has an `--accent-tint` background, 600 weight and an `--accent` check on the right.
 - **Switch:** a 48 x 28px track (`--accent` when on) with a 22px white knob, inside a 44px tall hit area.
-- **Checkbox circle** (marking a block done, later): a 24px circle with a 2px `--checkbox-border`. When done, it's a filled `--accent` circle with a white check.
-- **Progress bar** (Today view, later): 8px tall `--border` track, `--accent` fill, radius 4px.
+- **Checkbox circle** (marking a block done, Today view): a 24px circle with a 2px `--checkbox-border` in a 44px hit area. When done, it's a filled 26px `--accent` circle with a white check.
+- **Progress bar** (Today view): 8px tall `--border` track, `--accent` fill, radius 4px.
 - **Focus:** the 2px `--accent` outline from `tokens.css`. Never remove it.
 
 ## Don'ts

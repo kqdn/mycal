@@ -3,7 +3,7 @@
 // See web/DESIGN.md, "Keyboard shortcuts".
 
 export type Action =
-  | { type: 'tab'; view: 'week' | 'rules' }
+  | { type: 'tab'; view: View }
   | { type: 'newItem' }
   | { type: 'moveWeek'; days: -7 | 7 }
   | { type: 'thisWeek' }
@@ -24,8 +24,11 @@ export interface KeyPress {
   target: EventTarget | null
 }
 
+/** The app's pages, in tab order: 1 Today, 2 Week, 3 Frames and rules. */
+export type View = 'today' | 'week' | 'rules'
+
 export interface Where {
-  view: 'week' | 'rules'
+  view: View
   dialogOpen: boolean // a modal dialog (adding or editing) is open
   popoverOpen: boolean // the item details popover is open
   anyPopoverOpen: boolean // any popover is open (item details, Move which?, the shortcuts list): Escape closes it
@@ -34,8 +37,9 @@ export interface Where {
 
 /** The shortcuts as the help panel lists them, in order. */
 export const SHORTCUTS: { keys: string[]; label: string; where: string }[] = [
-  { keys: ['1'], label: 'Week', where: 'Anywhere' },
-  { keys: ['2'], label: 'Frames and rules', where: 'Anywhere' },
+  { keys: ['1'], label: 'Today', where: 'Anywhere' },
+  { keys: ['2'], label: 'Week', where: 'Anywhere' },
+  { keys: ['3'], label: 'Frames and rules', where: 'Anywhere' },
   { keys: ['N'], label: 'New item', where: 'Week' },
   { keys: ['←', 'K'], label: 'Previous week', where: 'Week' },
   { keys: ['→', 'J'], label: 'Next week', where: 'Week' },
@@ -85,8 +89,9 @@ export function shortcutFor(press: KeyPress, where: Where): Action | null {
     if (key === 'e') return { type: 'edit' }
     if (key === 'Delete' || key === 'Backspace' || key === 'd') return { type: 'delete' }
   }
-  if (key === '1') return { type: 'tab', view: 'week' }
-  if (key === '2') return { type: 'tab', view: 'rules' }
+  if (key === '1') return { type: 'tab', view: 'today' }
+  if (key === '2') return { type: 'tab', view: 'week' }
+  if (key === '3') return { type: 'tab', view: 'rules' }
 
   if (where.view === 'week') {
     if (key === 'n') return { type: 'newItem' }
@@ -95,7 +100,7 @@ export function shortcutFor(press: KeyPress, where: Where): Action | null {
     if (key === 't') return { type: 'thisWeek' }
     if (key === 's') return { type: 'switchPlan' } // the page acts only while a proposal waits
     if (key === 'a') return { type: 'acceptPlan' } // and only while the new plan shows, like the Accept button
-  } else {
+  } else if (where.view === 'rules') {
     if (key === 'f') return { type: 'newFrame' }
     if (key === 'r') return { type: 'newRule' }
   }
