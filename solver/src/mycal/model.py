@@ -25,6 +25,9 @@ class FlexPreset(Enum):
     DAYS = "days"
     BEFORE_DEADLINE = "before_deadline"
     CUSTOM = "custom"
+    # A project (Milestone 10): a title and a deadline that its subtask items share.
+    # It holds no work of its own, so it compiles to no windows and the planner never sees it.
+    PROJECT = "project"
 
 
 class OnMiss(Enum):
