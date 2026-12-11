@@ -262,6 +262,19 @@ def test_the_job_role_can_only_mark_a_waiting_deletion_finished(jobconn: store.C
 # The loop
 
 
+@pytest.mark.parametrize(
+    ("now", "wait"),
+    [
+        (datetime(2026, 11, 18, 12, 44, 28, tzinfo=UTC), 35.0),  # 12:45:03, just after a session ends at 12:45
+        (datetime(2026, 11, 18, 12, 45, 0, tzinfo=UTC), 3.0),
+        (datetime(2026, 11, 18, 12, 45, 3, tzinfo=UTC), 60.0),  # exactly on a tick: the next one, never 0
+        (datetime(2026, 11, 18, 12, 45, 3, 500_000, tzinfo=UTC), 59.5),
+    ],
+)
+def test_ticks_run_just_after_each_whole_minute(now: datetime, wait: float) -> None:
+    assert job.seconds_to_next_tick(now) == pytest.approx(wait)
+
+
 def test_a_tick_that_raises_doesnt_stop_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     ticked = threading.Event()

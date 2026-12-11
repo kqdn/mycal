@@ -45,6 +45,9 @@ log = logging.getLogger("uvicorn.error.mycal.job")
 NOTIFY_WITHIN = timedelta(minutes=15)  # older sessions aren't notified, so a restart doesn't send a flood
 CLEAR_AFTER = timedelta(days=2)
 INTERVAL_SECONDS = 60.0
+# Ticks run this long after each whole minute: sessions end on slot boundaries (whole minutes), so one
+# that ends at 12:45:00 is sent at about 12:45:03, not whenever in the minute the job happened to start.
+TICK_OFFSET_SECONDS = 3.0
 _JOB_LOCK = 1  # with store._LOCKS: pg_try_advisory_lock's two-int form, apart from migrations (0)
 
 VAPID_KEY_ENV = "VAPID_PRIVATE_KEY"
@@ -199,6 +202,13 @@ def tick(
     return sent
 
 
+def seconds_to_next_tick(now: datetime, interval: float = INTERVAL_SECONDS, offset: float = TICK_OFFSET_SECONDS) -> float:
+    """How long to wait from `now` until the next tick time: `offset` seconds past a whole multiple of
+    `interval` (for a minute, 3 seconds past each whole minute). Never 0, so a tick never runs twice."""
+    wait = (offset - now.timestamp()) % interval
+    return wait if wait > 1e-6 else interval
+
+
 class Job:
     """The every-minute loop, on a thread of its own in the API process (see api.lifespan)."""
 
@@ -232,14 +242,15 @@ class Job:
         return self._thread is not None and self._thread.is_alive()
 
     def run(self) -> None:
-        """Tick every `interval` until stopped. Nothing a tick raises ends the loop."""
+        """Tick at once, then at each tick time (seconds_to_next_tick) until stopped. Nothing a tick
+        raises ends the loop."""
         while not self._stop.is_set():
             try:
                 self.step()
             except Exception:  # noqa: BLE001 - logged; the next tick tries again
                 log.exception("a check-in job tick failed")
                 self._close()  # the connection may be broken: start over next time
-            self._stop.wait(self.interval)
+            self._stop.wait(seconds_to_next_tick(datetime.now(UTC), self.interval))
 
     def step(self) -> None:
         """Take the job lock if not held yet, then run one tick (if this instance is the one running)."""
