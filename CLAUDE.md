@@ -52,7 +52,7 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 - Run tests: `npm test`
 - Type-check and build: `npm run build`
 - Lint: `npm run lint`
-- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY`, the two Supabase settings and `VITE_API_URL`, the hosted API's `https://<app>.fly.dev`, see `web/.env.example`; empty `VITE_API_URL` is for `npm run dev`, where Vite forwards `/api`; log in once with `npx wrangler login`): `npm run build`, then `npx wrangler pages deploy dist --project-name mycal --branch main --commit-dirty=true`. It serves https://mycal-8yr.pages.dev. Always pass `--branch main`: other branches deploy to preview addresses, a different origin, where push subscriptions don't carry over. Never let wrangler set up Workers: it rewrites package.json and vite.config.ts and adds packages
+- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY` and the two Supabase settings, see `web/.env.example`; log in once with `npx wrangler login`): build with the hosted API's address given only to the build, `VITE_API_URL=https://mycal-api.fly.dev npm run build` (kept out of `web/.env.local`, so `npm run dev` still uses the local API, where Vite forwards `/api`), then `npx wrangler pages deploy dist --project-name mycal --branch main --commit-dirty=true`. It serves https://mycal-8yr.pages.dev. Always pass `--branch main`: other branches deploy to preview addresses, a different origin, where push subscriptions don't carry over. Never let wrangler set up Workers: it rewrites package.json and vite.config.ts and adds packages
 - Add a package (after I approve): `npm install <package>`; dev-only: `npm install --save-dev <package>`
 
 ## Rules that must not break

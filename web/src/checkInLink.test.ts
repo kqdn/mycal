@@ -5,7 +5,9 @@ import {
   linkOutcome,
   readCheckInLink,
   rememberCheckInLink,
+  TAPPED_FOR_MS,
   takeRememberedCheckInLink,
+  takeTappedCheckInLink,
 } from './checkInLink'
 
 const ID = '3b5acd7c-eaf4-4a78-8696-00ba8ae842e7'
@@ -94,5 +96,87 @@ describe('the service worker', () => {
     const [, options] = await show({ title: 'MyCal test', body: 'Sent' })
     expect(options.tag).toBeUndefined()
     expect(options.data.url).toBe('/')
+  })
+
+  /** Tap a notification in web/public/sw.js with a stand-in `self`; returns its cache and what it did. */
+  async function tap(url: string, windows: { url: string }[]) {
+    const listeners = new Map<string, (event: unknown) => void>()
+    const store = memoryCaches()
+    const posted = vi.fn()
+    const opened = vi.fn(async () => undefined)
+    const self = {
+      addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+      location: { origin: 'https://mycal.example' },
+      caches: store,
+      clients: {
+        matchAll: async () => windows.map((w) => ({ ...w, postMessage: posted, focus: async () => undefined })),
+        openWindow: opened,
+      },
+    }
+    new Function('self', readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'))(self)
+    let waited: Promise<unknown> = Promise.resolve()
+    listeners.get('notificationclick')?.({
+      notification: { close: () => undefined, data: { url } },
+      waitUntil: (p: Promise<unknown>) => (waited = p),
+    })
+    await waited
+    return { store, posted, opened }
+  }
+
+  it('keeps a tapped link for the page, and still opens or messages the app', async () => {
+    const url = `/?check-in=${ID}&week=2026-11-16`
+    const closed = await tap(url, [])
+    expect(closed.opened).toHaveBeenCalledWith(`https://mycal.example${url}`)
+    expect(await takeTappedCheckInLink(Date.now(), closed.store)).toEqual({ blockId: ID, week: '2026-11-16' })
+
+    const running = await tap(url, [{ url: 'https://mycal.example/?view=today' }])
+    expect(running.posted).toHaveBeenCalledWith({ type: 'open', url: `https://mycal.example${url}` })
+    expect(await takeTappedCheckInLink(Date.now(), running.store)).toEqual({ blockId: ID, week: '2026-11-16' })
+  })
+})
+
+/** A stand-in for Cache Storage, holding Responses the way the real one does. */
+function memoryCaches() {
+  const caches = new Map<string, Map<string, Response>>()
+  return {
+    caches,
+    async open(name: string) {
+      const cache = caches.get(name) ?? new Map<string, Response>()
+      caches.set(name, cache)
+      return {
+        put: async (key: string, response: Response) => void cache.set(key, response),
+        match: async (key: string) => cache.get(key)?.clone(),
+        delete: async (key: string) => cache.delete(key),
+      }
+    },
+  }
+}
+
+describe('a tapped link kept by the service worker', () => {
+  async function kept(url: string, at: number) {
+    const store = memoryCaches()
+    const cache = await store.open('mycal-tapped')
+    await cache.put('/tapped-link', new Response(JSON.stringify({ url, at })))
+    return store
+  }
+  const link = `https://mycal.example/?check-in=${ID}&week=2026-11-16`
+  const NOW = 1_800_000_000_000
+
+  it('is given back once', async () => {
+    const store = await kept(link, NOW - 60_000)
+    expect(await takeTappedCheckInLink(NOW, store)).toEqual({ blockId: ID, week: '2026-11-16' })
+    expect(await takeTappedCheckInLink(NOW, store)).toBeNull()
+  })
+
+  it('is dropped once it is older than 15 minutes', async () => {
+    const store = await kept(link, NOW - TAPPED_FOR_MS - 1)
+    expect(await takeTappedCheckInLink(NOW, store)).toBeNull()
+    expect(await takeTappedCheckInLink(NOW, store)).toBeNull() // and forgotten
+  })
+
+  it('ignores a link without a check-in, or nothing kept', async () => {
+    expect(await takeTappedCheckInLink(NOW, await kept('https://mycal.example/', NOW))).toBeNull()
+    expect(await takeTappedCheckInLink(NOW, memoryCaches())).toBeNull()
+    expect(await takeTappedCheckInLink(NOW, null)).toBeNull()
   })
 })

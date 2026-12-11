@@ -51,6 +51,48 @@ export function takeRememberedCheckInLink(kv: KeyValue | null = session()): Chec
   }
 }
 
+// Where public/sw.js keeps a tapped notification's link (its TAPPED_CACHE and TAPPED_KEY).
+const TAPPED_CACHE = 'mycal-tapped'
+const TAPPED_KEY = '/tapped-link'
+/** A tapped link older than this is dropped, so one left behind never opens a check-in much later. */
+export const TAPPED_FOR_MS = 15 * 60 * 1000
+
+/** The part of Cache Storage takeTappedCheckInLink uses, so tests can pass a stand-in. */
+export interface TappedStore {
+  open(name: string): Promise<{ match(key: string): Promise<Response | undefined>; delete(key: string): Promise<boolean> }>
+}
+
+function cacheStorage(): TappedStore | null {
+  try {
+    return typeof caches === 'undefined' ? null : caches
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The link of the notification tapped last, kept by the service worker, if it's fresh; forgotten as it's
+ * read. The page asks at startup and each time it comes to the front, since on iOS the address the worker
+ * opens and its message can both be lost.
+ */
+export async function takeTappedCheckInLink(
+  now: number = Date.now(),
+  store: TappedStore | null = cacheStorage(),
+): Promise<CheckInLink | null> {
+  if (!store) return null
+  try {
+    const cache = await store.open(TAPPED_CACHE)
+    const response = await cache.match(TAPPED_KEY)
+    if (!response) return null
+    await cache.delete(TAPPED_KEY)
+    const { url, at } = (await response.json()) as { url?: unknown; at?: unknown }
+    if (typeof url !== 'string' || typeof at !== 'number' || now - at > TAPPED_FOR_MS || at > now + 60_000) return null
+    return readCheckInLink(new URL(url, 'https://mycal.invalid').search)
+  } catch {
+    return null
+  }
+}
+
 /** What opening the link does, given the week it points into. */
 export type LinkOutcome = { kind: 'open'; block: Block } | { kind: 'answered' } | { kind: 'gone' }
 

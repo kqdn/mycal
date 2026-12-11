@@ -35,6 +35,7 @@ import {
   linkOutcome,
   readCheckInLink,
   takeRememberedCheckInLink,
+  takeTappedCheckInLink,
   type CheckInLink,
 } from './checkInLink'
 import { useNotifications } from './useNotifications'
@@ -241,10 +242,12 @@ export default function App({ account }: { account: Account }) {
   // Tapping a check-in notification (web/DESIGN.md, "Notifications"): show its week, and drop `check-in`
   // from the address so Back or a reload doesn't open it again. With the app already open, the service
   // worker's message arrives as CHECK_IN_LINK_EVENT (push.ts) and opens it the same way, without a reload.
+  // The service worker also keeps the tapped link (checkInLink.ts, takeTappedCheckInLink), which is read
+  // here at startup and each time the app comes to the front: on iOS the address and the message can
+  // both be lost. Signed out, this isn't mounted, so the link waits until signing in.
   useEffect(() => {
     if (link) window.history.replaceState(null, '', urlFor('week', mondayOf(link.week)))
-    const onLink = (event: Event) => {
-      const next = (event as CustomEvent<CheckInLink>).detail
+    const openLink = (next: CheckInLink) => {
       setOpen(null)
       setInfo(null)
       setUrl(urlFor('week', mondayOf(next.week)))
@@ -252,8 +255,20 @@ export default function App({ account }: { account: Account }) {
       setView('week')
       setLink(next)
     }
+    const onLink = (event: Event) => openLink((event as CustomEvent<CheckInLink>).detail)
+    const checkTapped = () => {
+      if (document.visibilityState !== 'visible') return
+      void takeTappedCheckInLink().then((tapped) => {
+        if (tapped) openLink(tapped)
+      })
+    }
+    checkTapped()
     window.addEventListener(CHECK_IN_LINK_EVENT, onLink)
-    return () => window.removeEventListener(CHECK_IN_LINK_EVENT, onLink)
+    document.addEventListener('visibilitychange', checkTapped)
+    return () => {
+      window.removeEventListener(CHECK_IN_LINK_EVENT, onLink)
+      document.removeEventListener('visibilitychange', checkTapped)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
   }, [])
 

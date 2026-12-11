@@ -535,11 +535,13 @@ The second group on Settings, under "Frames and rules", with the same 18px Space
 - **Card:** one card (`--surface`, 1px `--border`, radius `--radius-card`, 14px 16px padding, 12px gaps): "Signed in as" and the email (15px, the email 600; a long email wraps), then a "Sign out" secondary button, then a 1px `--divider` with 16px above it and the "Delete account" button under it (secondary, `--attention-strong` text and border), as a dialog's Delete button sits.
 - **Sign out:** reads "Signing out..." while it runs, then the sign-in screen shows. It signs this device out only.
 - **Delete account:** swaps in place for the confirm row, styled like the other delete confirms (see Settings, Deleting): "Delete your account and everything in it?" (13px / 600) over "This can't be undone." (12px `--text-muted`), then "Cancel" (secondary) and "Delete" (secondary, `--attention-strong` text and border). Focus moves to "Cancel". While deleting, "Delete" reads "Deleting..." and every button in the card is disabled. Done: the sign-in screen shows with "Your account and everything in it were deleted."
-- **Refused:** if the server can't delete the login (502), nothing was removed: the confirm row stays and the server's message shows under it in 12px `--attention-strong`.
+- **Refused:** if the deletion itself fails, nothing was removed: the confirm row stays and the server's message shows under it in 12px `--attention-strong`. If only the Supabase login couldn't be deleted yet (202), the data is gone and the sign-in screen shows as for Done; the server removes the login within minutes.
 
 ### Leaving
 
 Every way out (Sign out, deleting the account, the server refusing the token) clears the cached weeks and unmounts the app, which drops every form it held, the dialogs' drafts for Back to edit included (they live only in memory), so nothing typed is left on the device for the next person. The app is keyed by the account, so signing in as someone else starts fresh.
+
+iOS's back swipe can show a page from memory as it was, such as the sign-in screen from before going to Google. A page restored that way reloads, so Back shows the app as it is now, never a stale sign-in screen.
 
 Sign out and Delete account also turn this device's notifications off (see Notifications). The server refusing the token doesn't: an expired session on your own phone shouldn't quietly stop check-ins.
 
@@ -555,12 +557,12 @@ A notification when a checkable session ends, so the check-in doesn't wait for t
   - No Web Push here (a Safari tab on an iPhone): "Add MyCal to your Home Screen to get notifications." No button.
   - The buttons read "Turning on..." or "Turning off..." while they run; a failure shows under the line in 12px `--attention-strong`.
 - **The notification:** "Check in: <title>" over "Ended 9:55am. How did it go?". Its tag is the session, so the same session never shows twice on a device.
-- **Tapping it:** opens Week on the session's week, then that session's check-in screen with the "‹ Week" back link, as Check in from the banner does. The address drops `check-in` once it's handled, so Back or a reload doesn't open it again. With the app already open, it opens in place, without a reload.
+- **Tapping it:** opens Week on the session's week, then that session's check-in screen with the "‹ Week" back link, as Check in from the banner does. The address drops `check-in` once it's handled, so Back or a reload doesn't open it again. With the app already open, it opens in place, without a reload. The service worker also keeps the tapped link for 15 minutes, and the app looks for it at startup and each time it comes to the front, so it opens even when iOS brings a suspended app forward as it was, ignoring the link's address.
   - **Not answered yet, or counted as unanswered by the 4-hour rule:** the check-in opens, so it can be answered late, as Today's dashed circle allows.
   - **Answered by hand** (done, partly or not done): no screen; a neutral page banner (`--surface`, 1px `--border`, the body in `--text-muted`, dismissable), not the orange one, since nothing needs you: "Already checked in" / "You answered this session already."
   - **No longer on the schedule:** the same neutral banner: "Nothing to check in" / "That session isn't on your schedule any more."
   - **A new plan waiting:** the week shows it as usual (check-ins are blocked while it waits), and the check-in opens once it's accepted or discarded.
-  - **Signed out:** the sign-in screen shows; the session is kept for this tab (sessionStorage) and opens after signing in, since Google returns to the bare page address.
+  - **Signed out:** the sign-in screen shows; the session is kept (the worker's tapped link, and for this tab in sessionStorage) and opens after signing in, since Google returns to the bare page address.
 - **Signing in as someone else on the device:** the subscription is remembered with the account it was saved for. If a different account signs in while one is still there (the last session expired instead of signing out), it is replaced with a fresh one for the new account, without a prompt, so one account's check-ins never reach another's screen.
 
 ## Today view (Milestone 10)

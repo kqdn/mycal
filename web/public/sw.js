@@ -23,18 +23,34 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(data.title || 'MyCal', options))
 })
 
+// Where a tapped link waits for the page (checkInLink.ts, takeTappedCheckInLink). Cache Storage, since the
+// installed app's page and this worker share it. Must match TAPPED_CACHE and TAPPED_KEY there.
+const TAPPED_CACHE = 'mycal-tapped'
+const TAPPED_KEY = '/tapped-link'
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const url = new URL(event.notification.data?.url || '/', self.location.origin).href
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
-      const open = windows.find((w) => w.url.startsWith(self.location.origin))
-      if (open) {
-        // iOS has no WindowClient.navigate, so the page goes there itself (push.ts, listenForOpen).
-        open.postMessage({ type: 'open', url })
-        return open.focus()
-      }
-      return self.clients.openWindow(url)
-    }),
+    // First keep the link where the page looks each time it comes to the front: on iOS the address
+    // given to openWindow and the message below can both be lost (a suspended window isn't listed, so
+    // openWindow just brings the app forward as it was; the sign-in screen doesn't listen).
+    storeTapped(url)
+      .catch(() => {})
+      .then(() => self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+      .then((windows) => {
+        const open = windows.find((w) => w.url.startsWith(self.location.origin))
+        if (open) {
+          // iOS has no WindowClient.navigate, so the page goes there itself (push.ts, listenForOpen).
+          open.postMessage({ type: 'open', url })
+          return open.focus()
+        }
+        return self.clients.openWindow(url)
+      }),
   )
 })
+
+function storeTapped(url) {
+  const body = JSON.stringify({ url, at: Date.now() })
+  return self.caches.open(TAPPED_CACHE).then((cache) => cache.put(TAPPED_KEY, new Response(body)))
+}
