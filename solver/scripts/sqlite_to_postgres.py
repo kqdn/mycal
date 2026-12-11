@@ -94,6 +94,7 @@ def _move(path: Path, copy: Path, old_mycal: OldMycal, url: str | None, week: da
             raise RuntimeError("no week has a stored plan to compare; pass --week")
         week = max(planned)
 
+    store.migrate_database()
     conn = store.connect(url)
     try:
         with conn.transaction():

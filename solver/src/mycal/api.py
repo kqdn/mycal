@@ -52,8 +52,8 @@ from __future__ import annotations
 
 import logging
 from time import perf_counter
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -109,7 +109,14 @@ from mycal.settings import SolverSettings
 # (uvicorn configures its loggers in the worker process, even with reload).
 log = logging.getLogger("uvicorn.error.mycal")
 
-app = FastAPI(title="mycal")
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Bring the schema up to date before serving, as the tables' owner (requests connect as mycal_app)."""
+    store.migrate_database()
+    yield
+
+
+app = FastAPI(title="mycal", lifespan=lifespan)
 
 
 PROPOSAL_WAITING = "Accept or discard the proposed change first."

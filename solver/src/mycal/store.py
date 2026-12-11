@@ -90,8 +90,12 @@ _ORDER = {
 }
 SEQ_TABLES = ("series", "items", "work_frames", "constraints")
 
+# The API and the store connect as mycal_app, which can't get past row-level security; migrations
+# connect as the tables' owner (Milestone 11d).
 URL_ENV = "MYCAL_DATABASE_URL"
-DEFAULT_URL = "postgresql://localhost:5433/mycal"
+DEFAULT_URL = "postgresql://mycal_app@localhost:5433/mycal"
+ADMIN_URL_ENV = "MYCAL_ADMIN_DATABASE_URL"
+DEFAULT_ADMIN_URL = "postgresql://localhost:5433/mycal"
 
 # The advisory lock key migrations take (pg_advisory_xact_lock's two-int form: a namespace, then what).
 # User locks use the one-bigint form, a hash of the user id, so the two never collide.
@@ -103,8 +107,13 @@ PLACEHOLDER_USER = UUID(int=0)
 
 
 def database_url() -> str:
-    """Where the database is: $MYCAL_DATABASE_URL, or the local Postgres 17 on port 5433."""
+    """Where the database is, as the API's role: $MYCAL_DATABASE_URL, or mycal_app on the local Postgres 17 (5433)."""
     return os.environ.get(URL_ENV, DEFAULT_URL)
+
+
+def admin_database_url() -> str:
+    """The same database as the tables' owner, for migrations: $MYCAL_ADMIN_DATABASE_URL, or the local default."""
+    return os.environ.get(ADMIN_URL_ENV, DEFAULT_ADMIN_URL)
 
 
 # Connection, sessions and migrations
@@ -128,7 +137,7 @@ def shared(conn: Connection) -> Iterator[Connection]:
 
 
 def connect(url: str | None = None) -> Connection:
-    """Open a connection to `url` (default: database_url()) and bring its schema up to date.
+    """Open a connection to `url` (default: database_url()). Migrations are separate: see migrate_database().
 
     The connection is in autocommit mode: wrap work in session() or
     conn.transaction() to make it one transaction. The session time zone is
@@ -138,8 +147,19 @@ def connect(url: str | None = None) -> Connection:
         return _shared
     conn = psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row)
     prepare(conn)
-    migrate(conn)
     return conn
+
+
+def migrate_database(admin_url: str | None = None) -> None:
+    """Bring the schema up to date, connected as the tables' owner (default: admin_database_url())."""
+    if _shared is not None:
+        return  # tests migrate once per run (tests/conftest.py)
+    conn = psycopg.connect(admin_url or admin_database_url(), autocommit=True, row_factory=dict_row)
+    try:
+        prepare(conn)
+        migrate(conn)
+    finally:
+        conn.close()
 
 
 def prepare(conn: Connection) -> None:

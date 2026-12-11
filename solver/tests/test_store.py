@@ -9,7 +9,7 @@ import pytest
 from mycal import Block, BlockStatus, Constraint, FlexPreset, Item, OnMiss, SolverSettings, Window, WorkFrame
 from mycal import store
 from mycal.model import ItemTemplate, Rule, Series
-from conftest import open_connection
+from conftest import open_admin_connection, open_connection
 
 pytestmark = pytest.mark.usefixtures("conn")
 
@@ -312,11 +312,15 @@ def test_unstorable_values_are_refused() -> None:
 # Schema
 
 
-def test_the_schema_is_current_and_migrating_again_changes_nothing(conn: store.Connection) -> None:
-    assert store.schema_version(conn) == store.SCHEMA_VERSION
-    store.migrate(conn)  # migrations don't run twice
-    count = conn.execute("SELECT count(*) AS n FROM schema_migrations").fetchone()["n"]
-    assert count == len(store.migrations())
+def test_the_schema_is_current_and_migrating_again_changes_nothing() -> None:
+    admin = open_admin_connection()
+    try:
+        assert store.schema_version(admin) == store.SCHEMA_VERSION
+        store.migrate(admin)  # migrations don't run twice
+        count = admin.execute("SELECT count(*) AS n FROM schema_migrations").fetchone()["n"]
+        assert count == len(store.migrations())
+    finally:
+        admin.close()
 
 
 def test_a_session_commits_its_work_or_rolls_it_all_back(conn: store.Connection) -> None:
@@ -345,10 +349,17 @@ def test_the_session_time_zone_is_utc(conn: store.Connection) -> None:
     assert store.get_item(conn, saved.id).deadline.utcoffset() == timedelta(0)  # type: ignore[union-attr]
 
 
-def test_a_newer_database_is_refused(conn: store.Connection) -> None:
-    conn.execute("INSERT INTO schema_migrations (version, name) VALUES (%s, 'from_the_future.sql')", (store.SCHEMA_VERSION + 1,))
-    with pytest.raises(RuntimeError, match="newer"):
-        store.migrate(conn)
+def test_a_newer_database_is_refused() -> None:
+    admin = open_admin_connection()
+    try:
+        with admin.transaction(force_rollback=True):
+            admin.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (%s, 'from_the_future.sql')", (store.SCHEMA_VERSION + 1,)
+            )
+            with pytest.raises(RuntimeError, match="newer"):
+                store.migrate(admin)
+    finally:
+        admin.close()
 
 
 def test_the_user_lock_makes_others_wait_and_a_try_skips_a_busy_user() -> None:

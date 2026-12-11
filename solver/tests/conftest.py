@@ -6,9 +6,11 @@ returns that same connection and store.session() nests in it as a savepoint,
 so the API, the importer and the test all see one database and nothing is
 ever committed. The schema is migrated (and committed) once per run.
 
-The database is $MYCAL_TEST_DATABASE_URL, by default mycal_test on the local
-Postgres 17 (port 5433). Create it once with
-/opt/homebrew/opt/postgresql@17/bin/createdb -p 5433 mycal_test.
+The shared connection logs in as mycal_app, the API's role, so row-level
+security applies in every test. The schema is migrated as the owner.
+$MYCAL_TEST_DATABASE_URL and $MYCAL_TEST_ADMIN_DATABASE_URL point elsewhere;
+by default it is mycal_test on the local Postgres 17 (port 5433). Create it
+once with /opt/homebrew/opt/postgresql@17/bin/createdb -p 5433 mycal_test.
 """
 
 from __future__ import annotations
@@ -22,11 +24,13 @@ from psycopg.rows import dict_row
 
 from mycal import store
 
-TEST_URL = os.environ.get("MYCAL_TEST_DATABASE_URL", "postgresql://localhost:5433/mycal_test")
+TEST_URL = os.environ.get("MYCAL_TEST_DATABASE_URL", "postgresql://mycal_app@localhost:5433/mycal_test")
+TEST_ADMIN_URL = os.environ.get("MYCAL_TEST_ADMIN_DATABASE_URL", "postgresql://localhost:5433/mycal_test")
 
 
 @pytest.fixture(scope="session")
 def test_database() -> Iterator[store.Connection]:
+    store.migrate_database(TEST_ADMIN_URL)
     conn = store.connect(TEST_URL)
     yield conn
     conn.close()
@@ -44,8 +48,13 @@ def conn(test_database: store.Connection) -> Iterator[store.Connection]:
         yield test_database
 
 
-def open_connection() -> store.Connection:
-    """Another real connection to the test database, for tests about locks between connections. Close it after."""
-    other = psycopg.connect(TEST_URL, autocommit=True, row_factory=dict_row)
+def open_connection(url: str = TEST_URL) -> store.Connection:
+    """Another real connection to the test database (as mycal_app), for tests about locks between connections. Close it after."""
+    other = psycopg.connect(url, autocommit=True, row_factory=dict_row)
     store.prepare(other)
     return other
+
+
+def open_admin_connection() -> store.Connection:
+    """A real connection as the tables' owner, for tests about migrations. Close it after."""
+    return open_connection(TEST_ADMIN_URL)

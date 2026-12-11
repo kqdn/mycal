@@ -124,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--user", type=UUID, required=True, help="the user id to import for (Supabase's user id)")
     parser.add_argument("--replace", action="store_true", help="replace the items, series and constraints from an earlier import of this file")
     args = parser.parse_args(argv)
+    store.migrate_database()
     try:
         print(import_week(args.week, args.database_url, args.replace, args.user))
     except FileExistsError as error:
