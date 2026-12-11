@@ -1398,6 +1398,61 @@ def claim_placeholder(conn: Connection, user_id: UUID) -> dict[str, int]:
     }
 
 
+class CopyRefused(Exception):
+    """copy_user won't copy: the message says why. Nothing was changed."""
+
+
+def copy_user(source: Connection, target: Connection, user_id: UUID, replace: bool = False) -> dict[str, int]:
+    """Copy every row `user_id` owns from `source` into `target` (Milestone 11e: the Mac's database to
+    Supabase), inside the callers' transactions. The same Supabase user, and the same row ids, on both.
+
+    It acts as the user (set_user), so the row policies limit it to their rows whichever role runs it.
+    Returns the rows the user owns in `target` afterwards, per table. See read_user and write_user.
+    """
+    return write_user(target, user_id, read_user(source, user_id), replace)
+
+
+def read_user(conn: Connection, user_id: UUID) -> str:
+    """Every row `user_id` owns, as snapshot()'s JSON. Refuses (CopyRefused) an account with no items."""
+    set_user(conn, user_id)
+    lock_user(conn)
+    saved = snapshot(conn)
+    if not json.loads(saved)["items"]:
+        raise CopyRefused(f"{user_id} has no items to copy.")
+    return saved
+
+
+def write_user(conn: Connection, user_id: UUID, saved: str, replace: bool = False) -> dict[str, int]:
+    """Replace `user_id`'s rows with read_user's copy; with items there already, only when `replace` is set.
+
+    The state row stays (its data version only goes up, so a page open on the old rows sees they changed)
+    and a waiting proposal is dropped (its snapshot is of the old rows). Push subscriptions and notification
+    marks belong to devices and the hosted job, so they're neither copied nor touched. Refuses (CopyRefused)
+    a deleted account, and raises if the rows written differ in number from the copy's, so the caller's
+    transaction rolls back.
+    """
+    set_user(conn, user_id)
+    lock_user(conn)
+    if conn.execute("SELECT 1 FROM deleted_users WHERE user_id = app_user()").fetchone():
+        raise CopyRefused("That account was deleted.")
+    there = conn.execute("SELECT count(*) AS n FROM items WHERE user_id = app_user()").fetchone()["n"]
+    if there and not replace:
+        raise CopyRefused(f"That account already has {there} items there. Add --replace to replace everything it owns.")
+
+    conn.execute("DELETE FROM proposal WHERE user_id = app_user()")
+    ensure_state(conn)
+    restore(conn, saved)
+
+    expected = {table: len(rows) for table, rows in json.loads(saved).items()}
+    written = {
+        table: conn.execute(f"SELECT count(*) AS n FROM {table} WHERE user_id = app_user()").fetchone()["n"]
+        for table in USER_TABLES
+    }
+    if written != expected:
+        raise RuntimeError(f"the rows written don't match the copy: {written} != {expected}")
+    return written
+
+
 def _owns_any(conn: Connection, user_id: UUID, tables: tuple[str, ...]) -> bool:
     return any(conn.execute(f"SELECT 1 FROM {table} WHERE user_id = %s LIMIT 1", (user_id,)).fetchone() for table in tables)
 
