@@ -93,10 +93,13 @@ SEQ_TABLES = ("series", "items", "work_frames", "constraints")
 URL_ENV = "MYCAL_DATABASE_URL"
 DEFAULT_URL = "postgresql://localhost:5433/mycal"
 
-# Advisory lock keys (pg_advisory_xact_lock's two-int form): a namespace, then what is locked.
+# The advisory lock key migrations take (pg_advisory_xact_lock's two-int form: a namespace, then what).
+# User locks use the one-bigint form, a hash of the user id, so the two never collide.
 _LOCKS = 0x6D63  # "mc"
 _MIGRATE_LOCK = 0
-_USER_LOCK = 1  # one user for now; keyed by user in Milestone 11d
+
+# Rows that existed before users (Milestone 11d) belong to this placeholder until claimed.
+PLACEHOLDER_USER = UUID(int=0)
 
 
 def database_url() -> str:
@@ -146,34 +149,66 @@ def prepare(conn: Connection) -> None:
 
 
 @contextmanager
-def session(url: str | None = None) -> Iterator[Connection]:
-    """One transaction on its own connection: committed when the block ends, rolled back if it raises."""
+def session(url: str | None = None, user_id: UUID | None = None) -> Iterator[Connection]:
+    """One transaction on its own connection: committed when the block ends, rolled back if it raises.
+
+    With `user_id`, the transaction acts for that user (see set_user). Without
+    it, no user is set and every user table reads as empty (tests' shared
+    connection already has one).
+    """
     if _shared is not None:
-        with _shared.transaction():
-            yield _shared
+        previous = current_user(_shared)
+        try:
+            with _shared.transaction():
+                if user_id is not None:
+                    set_user(_shared, user_id)
+                yield _shared
+        finally:
+            if user_id is not None and previous is not None:
+                set_user(_shared, previous)  # a released savepoint keeps the setting; the test's user comes back
         return
     conn = connect(url)
     try:
         with conn.transaction():
+            if user_id is not None:
+                set_user(conn, user_id)
             yield conn
     finally:
         conn.close()
 
 
+def set_user(conn: Connection, user_id: UUID) -> None:
+    """Act for `user_id` until the transaction ends: app_user() returns it, so queries, defaults and policies use it."""
+    conn.execute("SELECT set_config('app.user_id', %s, true)", (str(user_id),))
+
+
+def current_user(conn: Connection) -> UUID | None:
+    return conn.execute("SELECT app_user() AS user_id").fetchone()["user_id"]
+
+
 def lock_user(conn: Connection) -> None:
-    """Wait for, then hold until the transaction ends, the user's lock: one request writes a user's data at a time.
+    """Wait for, then hold until the transaction ends, the current user's lock: one request writes a user's data at a time.
 
     A change is tried and solved inside its transaction (see trial()), so it
     holds row locks for the whole solve; with this lock, only the same user's
-    requests wait for it, and they would wait on its rows anyway.
+    requests wait for it, and they would wait on its rows anyway. Other users never wait.
     """
-    conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (_LOCKS, _USER_LOCK))
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(_required_user(conn)),))
 
 
 def try_lock_user(conn: Connection) -> bool:
-    """Take the user's lock if it's free, without waiting (for background jobs, which skip a busy user)."""
-    row = conn.execute("SELECT pg_try_advisory_xact_lock(%s, %s) AS got", (_LOCKS, _USER_LOCK)).fetchone()
+    """Take the current user's lock if it's free, without waiting (for background jobs, which skip a busy user)."""
+    row = conn.execute(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS got", (str(_required_user(conn)),)
+    ).fetchone()
     return bool(row and row["got"])
+
+
+def _required_user(conn: Connection) -> UUID:
+    user_id = current_user(conn)
+    if user_id is None:
+        raise RuntimeError("no user is set for this transaction (see set_user)")
+    return user_id
 
 
 def migrations() -> list[tuple[int, str]]:
@@ -215,8 +250,9 @@ def schema_version(conn: Connection) -> int:
 def has_source(conn: Connection, source: str) -> bool:
     """Whether anything was imported from `source` (a week file's name)."""
     query = (
-        "SELECT 1 FROM items WHERE source = %s UNION ALL SELECT 1 FROM constraints WHERE source = %s "
-        "UNION ALL SELECT 1 FROM series WHERE source = %s LIMIT 1"
+        "SELECT 1 FROM items WHERE source = %s AND user_id = app_user()"
+        " UNION ALL SELECT 1 FROM constraints WHERE source = %s AND user_id = app_user()"
+        " UNION ALL SELECT 1 FROM series WHERE source = %s AND user_id = app_user() LIMIT 1"
     )
     return conn.execute(query, (source, source, source)).fetchone() is not None
 
@@ -243,10 +279,10 @@ def import_source(
     changes.
     """
     first = load_settings(conn) is None
-    conn.execute("DELETE FROM planned_weeks")  # items change, so every week re-plans
-    replaced = conn.execute("DELETE FROM items WHERE source = %s", (source,)).rowcount
-    conn.execute("DELETE FROM series WHERE source = %s", (source,))
-    conn.execute("DELETE FROM constraints WHERE source = %s", (source,))
+    clear_plans(conn)  # items change, so every week re-plans
+    replaced = conn.execute("DELETE FROM items WHERE source = %s AND user_id = app_user()", (source,)).rowcount
+    conn.execute("DELETE FROM series WHERE source = %s AND user_id = app_user()", (source,))
+    conn.execute("DELETE FROM constraints WHERE source = %s AND user_id = app_user()", (source,))
     if first:
         _write_settings(conn, settings, FILE_SETTINGS)
         for frame in frames:
@@ -291,7 +327,7 @@ def _parents_first(items: list[Item]) -> list[Item]:
 
 def plan_status(conn: Connection, week_start: date) -> bool | None:
     """Whether the stored plan for the week is feasible, or None if the week has no stored plan."""
-    row = conn.execute("SELECT feasible FROM planned_weeks WHERE week_start = %s", (week_start,)).fetchone()
+    row = conn.execute("SELECT feasible FROM planned_weeks WHERE week_start = %s AND user_id = app_user()", (week_start,)).fetchone()
     return None if row is None else bool(row["feasible"])
 
 
@@ -306,23 +342,23 @@ def save_plan(
 
     `marks` maps a week's Monday to whether it fit. Weeks not in it keep their mark (or lack of one).
     """
-    _many(conn, "DELETE FROM blocks WHERE id = %s", [(str(i),) for i in drop])
+    _many(conn, "DELETE FROM blocks WHERE id = %s AND user_id = app_user()", [(str(i),) for i in drop])
     _write_blocks(conn, blocks)
     _many(conn, 
         "INSERT INTO planned_weeks (week_start, feasible, planned_at) VALUES (%s, %s, %s)"
-        " ON CONFLICT (week_start) DO UPDATE SET feasible = excluded.feasible, planned_at = excluded.planned_at",
+        " ON CONFLICT (user_id, week_start) DO UPDATE SET feasible = excluded.feasible, planned_at = excluded.planned_at",
         [(week, fit, planned_at) for week, fit in marks.items()],
     )
 
 
 def planned_weeks(conn: Connection) -> list[date]:
     """Every week (its Monday) that has a stored plan, earliest first."""
-    return [row["week_start"] for row in conn.execute("SELECT week_start FROM planned_weeks ORDER BY week_start")]
+    return [row["week_start"] for row in conn.execute("SELECT week_start FROM planned_weeks WHERE user_id = app_user() ORDER BY week_start")]
 
 
 def clear_plans(conn: Connection) -> None:
     """Forget which weeks are planned, so each one re-plans when next viewed. Blocks stay as the current plan."""
-    conn.execute("DELETE FROM planned_weeks")
+    conn.execute("DELETE FROM planned_weeks WHERE user_id = app_user()")
 
 
 # Settings
@@ -341,7 +377,7 @@ def save_settings(conn: Connection, settings: SolverSettings) -> None:
 
 def _write_settings(conn: Connection, settings: SolverSettings, keys: tuple[str, ...]) -> None:
     _many(conn, 
-        "INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        "INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value",
         [(key, json.dumps(getattr(settings, key))) for key in keys],
     )
 
@@ -351,7 +387,7 @@ def load_settings(conn: Connection) -> SolverSettings | None:
 
     Settings that aren't stored take SolverSettings' defaults.
     """
-    values = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM settings")}
+    values = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM settings WHERE user_id = app_user()")}
     if "timezone" not in values:
         return None
     return SolverSettings(**values)
@@ -407,7 +443,7 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
 
 
 def _write_deps(conn: Connection, item: Item) -> None:
-    conn.execute("DELETE FROM item_deps WHERE item_id = %s", (str(item.id),))
+    conn.execute("DELETE FROM item_deps WHERE item_id = %s AND user_id = app_user()", (str(item.id),))
     _many(conn, 
         "INSERT INTO item_deps (item_id, depends_on, position) VALUES (%s, %s, %s)",
         [(str(item.id), str(dep), i) for i, dep in enumerate(item.depends_on)],
@@ -415,13 +451,13 @@ def _write_deps(conn: Connection, item: Item) -> None:
 
 
 def get_item(conn: Connection, item_id: UUID) -> Item | None:
-    row = conn.execute("SELECT * FROM items WHERE id = %s", (str(item_id),)).fetchone()
+    row = conn.execute("SELECT * FROM items WHERE id = %s AND user_id = app_user()", (str(item_id),)).fetchone()
     return _item(conn, row) if row else None
 
 
 def item_source(conn: Connection, item_id: UUID) -> str | None:
     """The week file an item was imported from, or None if it was added in the app (or is gone)."""
-    row = conn.execute("SELECT source FROM items WHERE id = %s", (str(item_id),)).fetchone()
+    row = conn.execute("SELECT source FROM items WHERE id = %s AND user_id = app_user()", (str(item_id),)).fetchone()
     return row["source"] if row else None
 
 
@@ -431,19 +467,19 @@ def list_items(conn: Connection, include_archived: bool = False) -> list[Item]:
     Projects are left out: they hold no work of their own, so nothing that plans,
     checks in or shows blocks needs them (see list_projects).
     """
-    where = " WHERE flex_preset != 'project'" + ("" if include_archived else " AND NOT archived")
+    where = " WHERE user_id = app_user() AND flex_preset != 'project'" + ("" if include_archived else " AND NOT archived")
     return [_item(conn, row) for row in conn.execute(f"SELECT * FROM items{where} ORDER BY seq")]
 
 
 def list_projects(conn: Connection) -> list[Item]:
     """Every project that isn't archived, in the order added (Milestone 10)."""
-    rows = conn.execute("SELECT * FROM items WHERE flex_preset = 'project' AND NOT archived ORDER BY seq")
+    rows = conn.execute("SELECT * FROM items WHERE user_id = app_user() AND flex_preset = 'project' AND NOT archived ORDER BY seq")
     return [_item(conn, row) for row in rows]
 
 
 def list_subtasks(conn: Connection, parent_id: UUID) -> list[Item]:
     """An item's subtasks that aren't archived, in the order added."""
-    rows = conn.execute("SELECT * FROM items WHERE parent_id = %s AND NOT archived ORDER BY seq", (str(parent_id),))
+    rows = conn.execute("SELECT * FROM items WHERE parent_id = %s AND user_id = app_user() AND NOT archived ORDER BY seq", (str(parent_id),))
     return [_item(conn, row) for row in rows]
 
 
@@ -460,22 +496,26 @@ def archive_item(conn: Connection, item_id: UUID, moment: datetime) -> list[Bloc
         b for b in list_blocks(conn) if b.item_id in ids and b.status is BlockStatus.PLANNED and b.start > moment
     ]
     marks = [(str(i),) for i in ids]
-    _many(conn, "UPDATE items SET archived = true WHERE id = %s", marks)
-    _many(conn, "DELETE FROM item_deps WHERE depends_on = %s OR item_id = %s", [(m[0], m[0]) for m in marks])
-    _many(conn, "DELETE FROM blocks WHERE id = %s", [(str(b.id),) for b in removed])
+    _many(conn, "UPDATE items SET archived = true WHERE id = %s AND user_id = app_user()", marks)
+    _many(
+        conn,
+        "DELETE FROM item_deps WHERE (depends_on = %s OR item_id = %s) AND user_id = app_user()",
+        [(m[0], m[0]) for m in marks],
+    )
+    _many(conn, "DELETE FROM blocks WHERE id = %s AND user_id = app_user()", [(str(b.id),) for b in removed])
     _drop_deleted_targets(conn)
     return removed
 
 
 def is_archived(conn: Connection, item_id: UUID) -> bool:
-    row = conn.execute("SELECT archived FROM items WHERE id = %s", (str(item_id),)).fetchone()
+    row = conn.execute("SELECT archived FROM items WHERE id = %s AND user_id = app_user()", (str(item_id),)).fetchone()
     return bool(row and row["archived"])
 
 
 def _with_subtasks(conn: Connection, item_id: UUID) -> set[UUID]:
     ids, frontier = {item_id}, [item_id]
     while frontier:
-        rows = conn.execute("SELECT id FROM items WHERE parent_id = %s", (str(frontier.pop()),)).fetchall()
+        rows = conn.execute("SELECT id FROM items WHERE parent_id = %s AND user_id = app_user()", (str(frontier.pop()),)).fetchall()
         for row in rows:
             child = row["id"]
             if child not in ids:
@@ -487,7 +527,7 @@ def _with_subtasks(conn: Connection, item_id: UUID) -> set[UUID]:
 def delete_item(conn: Connection, item_id: UUID) -> None:
     """Delete an item. Its blocks, subtasks and dependency links go with it, and so does
     every constraint's reference to it (see _drop_deleted_targets)."""
-    conn.execute("DELETE FROM items WHERE id = %s", (str(item_id),))
+    conn.execute("DELETE FROM items WHERE id = %s AND user_id = app_user()", (str(item_id),))
     _drop_deleted_targets(conn)
 
 
@@ -502,10 +542,10 @@ def _drop_deleted_targets(conn: Connection) -> None:
     without this, deleting an item a constraint names would stop every week
     from planning.
     """
-    items = {str(row["id"]) for row in conn.execute("SELECT id FROM items WHERE NOT archived")}
-    series = {str(row["id"]) for row in conn.execute("SELECT id FROM series")}
-    series |= {str(row["series_id"]) for row in conn.execute("SELECT series_id FROM items WHERE series_id IS NOT NULL")}
-    for row in conn.execute("SELECT id, params FROM constraints").fetchall():
+    items = {str(row["id"]) for row in conn.execute("SELECT id FROM items WHERE user_id = app_user() AND NOT archived")}
+    series = {str(row["id"]) for row in conn.execute("SELECT id FROM series WHERE user_id = app_user()")}
+    series |= {str(row["series_id"]) for row in conn.execute("SELECT series_id FROM items WHERE user_id = app_user() AND series_id IS NOT NULL")}
+    for row in conn.execute("SELECT id, params FROM constraints WHERE user_id = app_user()").fetchall():
         params = row["params"]
         item_ids, series_ids = params.get("item_ids") or [], params.get("series_ids") or []
         kept_items = [i for i in item_ids if str(i) in items]
@@ -513,27 +553,27 @@ def _drop_deleted_targets(conn: Connection) -> None:
         if len(kept_items) == len(item_ids) and len(kept_series) == len(series_ids):
             continue
         if not kept_items and not kept_series:
-            conn.execute("DELETE FROM constraints WHERE id = %s", (row["id"],))
+            conn.execute("DELETE FROM constraints WHERE id = %s AND user_id = app_user()", (row["id"],))
             continue
         for key, kept in (("item_ids", kept_items), ("series_ids", kept_series)):
             if key in params:
                 params[key] = kept
-        conn.execute("UPDATE constraints SET params = %s WHERE id = %s", (dump_json(params), row["id"]))
+        conn.execute("UPDATE constraints SET params = %s WHERE id = %s AND user_id = app_user()", (dump_json(params), row["id"]))
 
 
 def mark_hand_edited(conn: Connection, item_id: UUID) -> None:
     """Record that an item was edited directly, so a series edit won't rebuild it."""
-    conn.execute("UPDATE items SET hand_edited = true WHERE id = %s", (str(item_id),))
+    conn.execute("UPDATE items SET hand_edited = true WHERE id = %s AND user_id = app_user()", (str(item_id),))
 
 
 def hand_edited(conn: Connection, item_id: UUID) -> bool:
-    row = conn.execute("SELECT hand_edited FROM items WHERE id = %s", (str(item_id),)).fetchone()
+    row = conn.execute("SELECT hand_edited FROM items WHERE id = %s AND user_id = app_user()", (str(item_id),)).fetchone()
     return bool(row and row["hand_edited"])
 
 
 def _item(conn: Connection, row: dict[str, Any]) -> Item:
     deps = conn.execute(
-        "SELECT depends_on FROM item_deps WHERE item_id = %s ORDER BY position", (row["id"],)
+        "SELECT depends_on FROM item_deps WHERE item_id = %s AND user_id = app_user() ORDER BY position", (row["id"],)
     ).fetchall()
     return Item(
         id=row["id"],
@@ -601,24 +641,24 @@ def _write_series(conn: Connection, series: Series, source: str | None) -> None:
 
 
 def get_series(conn: Connection, series_id: UUID) -> Series | None:
-    row = conn.execute("SELECT * FROM series WHERE id = %s", (str(series_id),)).fetchone()
+    row = conn.execute("SELECT * FROM series WHERE id = %s AND user_id = app_user()", (str(series_id),)).fetchone()
     return _series(row) if row else None
 
 
 def series_source(conn: Connection, series_id: UUID) -> str | None:
     """The week file a series was imported from, or None if it was added in the app (or is gone)."""
-    row = conn.execute("SELECT source FROM series WHERE id = %s", (str(series_id),)).fetchone()
+    row = conn.execute("SELECT source FROM series WHERE id = %s AND user_id = app_user()", (str(series_id),)).fetchone()
     return row["source"] if row else None
 
 
 def list_series(conn: Connection) -> list[Series]:
-    return [_series(row) for row in conn.execute("SELECT * FROM series ORDER BY seq")]
+    return [_series(row) for row in conn.execute("SELECT * FROM series WHERE user_id = app_user() ORDER BY seq")]
 
 
 def delete_series(conn: Connection, series_id: UUID) -> None:
     """Delete a series and every occurrence of it (their blocks go with them), and drop it from constraints."""
-    conn.execute("DELETE FROM items WHERE series_id = %s", (str(series_id),))
-    conn.execute("DELETE FROM series WHERE id = %s", (str(series_id),))
+    conn.execute("DELETE FROM items WHERE series_id = %s AND user_id = app_user()", (str(series_id),))
+    conn.execute("DELETE FROM series WHERE id = %s AND user_id = app_user()", (str(series_id),))
     _drop_deleted_targets(conn)
 
 
@@ -661,7 +701,7 @@ def acknowledge_shortfall(conn: Connection, item_id: UUID, gets: int) -> None:
 
 def shortfall_acks(conn: Connection) -> dict[UUID, int]:
     """Accepted shortfalls: item id to the number of sessions that was accepted."""
-    return {row["item_id"]: row["gets"] for row in conn.execute("SELECT item_id, gets FROM shortfall_acks")}
+    return {row["item_id"]: row["gets"] for row in conn.execute("SELECT item_id, gets FROM shortfall_acks WHERE user_id = app_user()")}
 
 
 def put_blocks(conn: Connection, blocks: list[Block]) -> None:
@@ -706,8 +746,8 @@ def list_blocks(
 
     Blocks of archived items only with include_archived.
     """
-    query = "SELECT blocks.* FROM blocks JOIN items ON items.id = blocks.item_id"
-    conditions: list[str] = [] if include_archived else ["NOT items.archived"]
+    query = "SELECT blocks.* FROM blocks JOIN items ON items.user_id = blocks.user_id AND items.id = blocks.item_id"
+    conditions: list[str] = ["blocks.user_id = app_user()"] + ([] if include_archived else ["NOT items.archived"])
     args: list[str | None] = []
     if start is not None and end is not None:
         conditions.append('blocks.start < %s AND blocks."end" > %s')
@@ -732,7 +772,7 @@ def list_blocks(
 
 
 def delete_blocks(conn: Connection, block_ids: list[UUID]) -> None:
-    _many(conn, "DELETE FROM blocks WHERE id = %s", [(str(i),) for i in block_ids])
+    _many(conn, "DELETE FROM blocks WHERE id = %s AND user_id = app_user()", [(str(i),) for i in block_ids])
 
 
 # Work frames
@@ -772,12 +812,12 @@ def list_work_frames(conn: Connection) -> list[WorkFrame]:
             end_time=row["end_time"],
             timezone=row["timezone"],
         )
-        for row in conn.execute("SELECT * FROM work_frames ORDER BY seq")
+        for row in conn.execute("SELECT * FROM work_frames WHERE user_id = app_user() ORDER BY seq")
     ]
 
 
 def delete_work_frame(conn: Connection, frame_id: UUID) -> None:
-    conn.execute("DELETE FROM work_frames WHERE id = %s", (str(frame_id),))
+    conn.execute("DELETE FROM work_frames WHERE id = %s AND user_id = app_user()", (str(frame_id),))
 
 
 # Constraints
@@ -801,7 +841,7 @@ def _write_constraint(conn: Connection, constraint: Constraint, source: str | No
 
 def constraint_source(conn: Connection, constraint_id: UUID) -> str | None:
     """The week file a constraint was imported from, or None if it was added in the app (or is gone)."""
-    row = conn.execute("SELECT source FROM constraints WHERE id = %s", (str(constraint_id),)).fetchone()
+    row = conn.execute("SELECT source FROM constraints WHERE id = %s AND user_id = app_user()", (str(constraint_id),)).fetchone()
     return row["source"] if row else None
 
 
@@ -814,12 +854,12 @@ def list_constraints(conn: Connection) -> list[Constraint]:
             weight=row["weight"],
             hard=row["hard"],
         )
-        for row in conn.execute("SELECT * FROM constraints ORDER BY seq")
+        for row in conn.execute("SELECT * FROM constraints WHERE user_id = app_user() ORDER BY seq")
     ]
 
 
 def delete_constraint(conn: Connection, constraint_id: UUID) -> None:
-    conn.execute("DELETE FROM constraints WHERE id = %s", (str(constraint_id),))
+    conn.execute("DELETE FROM constraints WHERE id = %s AND user_id = app_user()", (str(constraint_id),))
 
 
 # Trials, the data version and the waiting proposal (Milestone 11b)
@@ -851,7 +891,7 @@ def trial(conn: Connection) -> Iterator[Trial]:
 
 def data_version(conn: Connection) -> int:
     """A number that goes up with every write to a user table (triggers bump it), so a proposal knows if it's stale."""
-    return conn.execute("SELECT data_version FROM state").fetchone()["data_version"]
+    return conn.execute("SELECT data_version FROM state WHERE user_id = app_user()").fetchone()["data_version"]
 
 
 def snapshot(conn: Connection) -> str:
@@ -859,7 +899,7 @@ def snapshot(conn: Connection) -> str:
     parts = []
     for table in USER_TABLES:
         row = conn.execute(
-            f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY {_ORDER[table]}), '[]')::text AS rows FROM {table} t"
+            f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY {_ORDER[table]}), '[]')::text AS rows FROM {table} t WHERE t.user_id = app_user()"
         ).fetchone()
         parts.append(f"{json.dumps(table)}: {row['rows']}")
     return "{" + ", ".join(parts) + "}"
@@ -870,10 +910,10 @@ def restore(conn: Connection, saved: str) -> None:
     tables = json.loads(saved)
     conn.execute("SET CONSTRAINTS ALL DEFERRED")  # rows go back in table order, not dependency order
     for table in reversed(USER_TABLES):
-        conn.execute(f"DELETE FROM {table}")
+        conn.execute(f"DELETE FROM {table} WHERE user_id = app_user()")
     for table in USER_TABLES:
         conn.execute(
-            f"INSERT INTO {table} OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::{table}, %s)",
+            f"INSERT INTO {table} OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::{table}, %s) WHERE user_id = app_user()",
             (json.dumps(tables[table]),),
         )
     conn.execute("SET CONSTRAINTS ALL IMMEDIATE")  # checks the rows now, and the rest of the transaction right away
@@ -881,10 +921,17 @@ def restore(conn: Connection, saved: str) -> None:
 
 
 def reset_sequences(conn: Connection) -> None:
-    """Move each seq column's sequence past the highest value stored, after rows were inserted with explicit seqs."""
+    """Move each seq column's sequence past the highest value stored, after rows were inserted with explicit seqs.
+
+    Only ever forward: a sequence is shared by every user, and the rows this
+    transaction can see may all be older than other users' rows.
+    """
     for table in SEQ_TABLES:
+        sequence = conn.execute("SELECT pg_get_serial_sequence(%s, 'seq') AS name", (table,)).fetchone()["name"]
         conn.execute(
-            f"SELECT setval(pg_get_serial_sequence('{table}', 'seq'), coalesce(max(seq), 0) + 1, false) FROM {table}"
+            f"SELECT setval(%s, top) FROM (SELECT max(seq) AS top FROM {table}) highest"
+            f" WHERE top > (SELECT last_value FROM {sequence})",
+            (sequence,),
         )
 
 
@@ -903,9 +950,9 @@ class StoredProposal:
 def save_proposal(conn: Connection, proposal: StoredProposal) -> None:
     conn.execute(
         """
-        INSERT INTO proposal (id, summary, left_over, weeks, blocks_before, snapshot, base_version)
-        VALUES (1, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (id) DO UPDATE SET
+        INSERT INTO proposal (summary, left_over, weeks, blocks_before, snapshot, base_version)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (user_id) DO UPDATE SET
             summary = excluded.summary, left_over = excluded.left_over, weeks = excluded.weeks,
             blocks_before = excluded.blocks_before, snapshot = excluded.snapshot, base_version = excluded.base_version
         """,
@@ -921,7 +968,7 @@ def save_proposal(conn: Connection, proposal: StoredProposal) -> None:
 
 
 def load_proposal(conn: Connection) -> StoredProposal | None:
-    row = conn.execute("SELECT * FROM proposal").fetchone()
+    row = conn.execute("SELECT * FROM proposal WHERE user_id = app_user()").fetchone()
     if row is None:
         return None
     return StoredProposal(
@@ -935,24 +982,65 @@ def load_proposal(conn: Connection) -> StoredProposal | None:
 
 
 def proposal_waiting(conn: Connection) -> bool:
-    return conn.execute("SELECT 1 FROM proposal").fetchone() is not None
+    return conn.execute("SELECT 1 FROM proposal WHERE user_id = app_user()").fetchone() is not None
 
 
 def drop_proposal(conn: Connection) -> None:
-    conn.execute("DELETE FROM proposal")
+    conn.execute("DELETE FROM proposal WHERE user_id = app_user()")
 
 
 def set_notice(conn: Connection, notice: str | None) -> None:
     """The one-time note for the next week response (say, why a proposal was dropped)."""
-    conn.execute("UPDATE state SET notice = %s", (notice,))
+    conn.execute("UPDATE state SET notice = %s WHERE user_id = app_user()", (notice,))
 
 
 def take_notice(conn: Connection) -> str | None:
     """The one-time note, cleared as it's read."""
-    notice = conn.execute("SELECT notice FROM state").fetchone()["notice"]
+    notice = conn.execute("SELECT notice FROM state WHERE user_id = app_user()").fetchone()["notice"]
     if notice is not None:
         set_notice(conn, None)
     return notice
+
+
+# Users (Milestone 11d)
+
+
+def ensure_state(conn: Connection) -> None:
+    """Give the current user a state row (data version and notice), if they have none yet."""
+    conn.execute("INSERT INTO state (data_version) VALUES (0) ON CONFLICT (user_id) DO NOTHING")
+
+
+def set_up_user(conn: Connection, timezone: str) -> bool:
+    """Start a new user off: a state row, default settings in `timezone`, and a weekday work frame.
+
+    Every insert does nothing if the row is already there, so two first
+    requests at once can't conflict. The frame is added only by the request
+    that added the settings, so a user who deleted their frames doesn't get it
+    back. Returns whether this call set the user up.
+    """
+    ensure_state(conn)
+    settings = SolverSettings(timezone)
+    added = conn.execute(
+        "INSERT INTO settings (key, value) VALUES (%s, %s), (%s, %s) ON CONFLICT (user_id, key) DO NOTHING",
+        ("timezone", json.dumps(settings.timezone), "slot_min", json.dumps(settings.slot_min)),
+    ).rowcount
+    if added == 0:
+        return False
+    _write_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), timezone))
+    return True
+
+
+def was_deleted(conn: Connection, user_id: UUID) -> bool:
+    """Whether the account was deleted, so an old token must not set it up again."""
+    return conn.execute("SELECT 1 FROM deleted_users WHERE user_id = %s", (user_id,)).fetchone() is not None
+
+
+def delete_user(conn: Connection) -> None:
+    """Delete every row the current user owns and remember the account as deleted."""
+    user_id = _required_user(conn)
+    for table in reversed(USER_TABLES + ("state", "proposal")):
+        conn.execute(f"DELETE FROM {table} WHERE user_id = app_user()")
+    conn.execute("INSERT INTO deleted_users (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
 
 
 # JSON with tagged values

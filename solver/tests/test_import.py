@@ -8,6 +8,7 @@ import pytest
 from mycal import Block, Constraint, FlexPreset, Item, WorkFrame, store
 from mycal.demo import load_week
 from mycal.importer import import_week, main
+from conftest import TEST_USER
 
 pytestmark = pytest.mark.usefixtures("conn")
 
@@ -212,9 +213,9 @@ def test_a_bad_file_changes_nothing(db: store.Connection, tmp_path: Path) -> Non
 
 
 def test_command_line(db: store.Connection, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main([str(EXAMPLE)]) == 0
+    assert main([str(EXAMPLE), "--user", str(TEST_USER)]) == 0
     assert "Imported" in capsys.readouterr().out
-    assert main([str(EXAMPLE)]) == 1
+    assert main([str(EXAMPLE), "--user", str(TEST_USER)]) == 1
     assert "already imported" in capsys.readouterr().err
-    assert main([str(EXAMPLE), "--replace"]) == 0
-    assert main(["missing.toml"]) == 1
+    assert main([str(EXAMPLE), "--user", str(TEST_USER), "--replace"]) == 0
+    assert main(["missing.toml", "--user", str(TEST_USER)]) == 1

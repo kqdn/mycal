@@ -353,20 +353,73 @@ def test_a_newer_database_is_refused(conn: store.Connection) -> None:
 
 def test_the_user_lock_makes_others_wait_and_a_try_skips_a_busy_user() -> None:
     """Two real connections (outside the test transaction): one holds the lock, the other can't take it."""
+    user = uuid4()
     holder, other = open_connection(), open_connection()
     try:
         with holder.transaction():
+            store.set_user(holder, user)
             store.lock_user(holder)
             with other.transaction():
+                store.set_user(other, user)
                 assert not store.try_lock_user(other)  # a job skips the busy user
                 other.execute("SET LOCAL lock_timeout = '200ms'")
                 with pytest.raises(psycopg.errors.LockNotAvailable):
                     store.lock_user(other)  # a request waits (here until the timeout)
         with other.transaction():  # the holder's transaction ended, and the lock with it
+            store.set_user(other, user)
             assert store.try_lock_user(other)
     finally:
         holder.close()
         other.close()
+
+
+def test_users_never_wait_for_each_others_lock() -> None:
+    holder, other = open_connection(), open_connection()
+    try:
+        with holder.transaction(), other.transaction():
+            store.set_user(holder, uuid4())
+            store.lock_user(holder)
+            store.set_user(other, uuid4())
+            assert store.try_lock_user(other)
+    finally:
+        holder.close()
+        other.close()
+
+
+def test_the_user_setting_lasts_only_for_its_transaction(conn: store.Connection) -> None:
+    """set_user uses set_config(..., true): once the transaction ends, no user is set and every table reads as empty."""
+    store.put_item(conn, item("Mine"))
+    other = open_connection()
+    try:
+        with other.transaction():
+            store.set_user(other, uuid4())
+            assert store.current_user(other) is not None
+        assert store.current_user(other) is None
+        with other.transaction():  # no user set: nothing matches, and the lock refuses
+            assert store.list_items(other) == [] and store.load_settings(other) is None
+            with pytest.raises(RuntimeError, match="no user"):
+                store.lock_user(other)
+    finally:
+        other.close()
+
+
+def test_another_users_rows_are_out_of_sight(conn: store.Connection) -> None:
+    mine = item("Mine")
+    store.put_item(conn, mine)
+    with store.session(user_id=uuid4()) as inside:
+        store.ensure_state(inside)
+        store.put_item(inside, item("Theirs"))
+        assert [i.title for i in store.list_items(inside)] == ["Theirs"]
+        assert store.get_item(inside, mine.id) is None
+    assert [i.title for i in store.list_items(conn)] == ["Mine"]
+
+
+def test_a_block_cant_point_at_another_users_item(conn: store.Connection) -> None:
+    theirs = item("Theirs")
+    with store.session(user_id=uuid4()) as inside:
+        store.put_item(inside, theirs)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        store.put_blocks(conn, [Block(theirs.id, MON_9AM, MON_9AM + timedelta(hours=1))])
 
 
 def test_saving_again_keeps_the_source(conn: store.Connection) -> None:

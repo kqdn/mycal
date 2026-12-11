@@ -54,6 +54,7 @@ import logging
 from time import perf_counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
@@ -316,6 +317,10 @@ class WeekOut(BaseModel):
 
 
 
+# The user a request acts for. Until sign-in (Milestone 11d), the placeholder owner of the data that existed before users.
+_user: ContextVar[UUID] = ContextVar("user", default=store.PLACEHOLDER_USER)
+
+
 def now() -> datetime:
     """The current time. Tests replace it to plan as of a fixed moment."""
     return datetime.now(UTC)
@@ -331,7 +336,7 @@ def database() -> Iterator[tuple[Connection, SolverSettings]]:
     time: the page prefetches neighbor weeks, and two requests planning the
     same week at once would both write a plan.
     """
-    with store.session() as conn:
+    with store.session(user_id=_user.get()) as conn:
         store.lock_user(conn)
         settings = store.load_settings(conn)
         if settings is None:

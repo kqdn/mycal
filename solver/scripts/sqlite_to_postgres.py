@@ -97,10 +97,12 @@ def _move(path: Path, copy: Path, old_mycal: OldMycal, url: str | None, week: da
     conn = store.connect(url)
     try:
         with conn.transaction():
+            store.set_user(conn, store.PLACEHOLDER_USER)  # the rows go to the placeholder owner; see claim_data.py
+            store.ensure_state(conn)
             store.lock_user(conn)
-            filled = [t for t in store.USER_TABLES if conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone()]
+            filled = [t for t in store.USER_TABLES if conn.execute(f"SELECT 1 FROM {t} WHERE user_id = app_user() LIMIT 1").fetchone()]
             if filled:
-                raise RuntimeError(f"the target database isn't empty ({', '.join(filled)}); use a fresh one")
+                raise RuntimeError(f"the placeholder owner already has rows ({', '.join(filled)}); use a fresh database")
             _copy(conn, rows, state)
             counts = _check_counts(conn, rows)
             moment = datetime.now(UTC)
@@ -126,7 +128,9 @@ def _copy(conn: store.Connection, rows: dict[str, list[dict[str, Any]]], state: 
             conn.execute(f"INSERT INTO {table} ({columns}) OVERRIDING SYSTEM VALUE VALUES ({marks})", list(values.values()))
     conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
     store.reset_sequences(conn)
-    conn.execute("UPDATE state SET data_version = %s, notice = %s", (state["data_version"], state["notice"]))
+    conn.execute(
+        "UPDATE state SET data_version = %s, notice = %s WHERE user_id = app_user()", (state["data_version"], state["notice"])
+    )
 
 
 def _converted(table: str, row: dict[str, Any]) -> dict[str, Any]:
@@ -145,7 +149,7 @@ def _converted(table: str, row: dict[str, Any]) -> dict[str, Any]:
 def _check_counts(conn: store.Connection, rows: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
     counts = {}
     for table in store.USER_TABLES:
-        count = conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
+        count = conn.execute(f"SELECT count(*) AS n FROM {table} WHERE user_id = app_user()").fetchone()["n"]
         if count != len(rows[table]):
             raise RuntimeError(f"{table}: {len(rows[table])} rows in SQLite but {count} in Postgres")
         counts[table] = count

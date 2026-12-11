@@ -81,15 +81,17 @@ def _renamed(constraint: Constraint, ids: dict[UUID, UUID]) -> Constraint:
     return replace(constraint, params=constraint.params | {"series_ids": series_ids})
 
 
-def import_week(path: Path, url: str | None = None, replace: bool = False) -> str:
+def import_week(path: Path, url: str | None = None, replace: bool = False, user_id: UUID | None = None) -> str:
     """Import the week file at `path` into the database at `url` (default: store.database_url()) and return a summary line.
 
     The file's name is its source. Raises FileExistsError if that source was
-    imported before and `replace` is false.
+    imported before and `replace` is false. The import is for `user_id`
+    (without one, the transaction's user must already be set, as in tests).
     """
     week = load_week(path)  # parse fully before touching the database
     source = path.name
-    with store.session(url) as conn:  # the whole import is one transaction
+    with store.session(url, user_id) as conn:  # the whole import is one transaction
+        store.ensure_state(conn)
         store.lock_user(conn)
         if store.has_source(conn, source) and not replace:
             raise FileExistsError(
@@ -119,10 +121,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--database-url", default=None, help=f"Postgres URL (default: ${store.URL_ENV} or {store.DEFAULT_URL})"
     )
+    parser.add_argument("--user", type=UUID, required=True, help="the user id to import for (Supabase's user id)")
     parser.add_argument("--replace", action="store_true", help="replace the items, series and constraints from an earlier import of this file")
     args = parser.parse_args(argv)
     try:
-        print(import_week(args.week, args.database_url, args.replace))
+        print(import_week(args.week, args.database_url, args.replace, args.user))
     except FileExistsError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

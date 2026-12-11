@@ -550,15 +550,17 @@ def test_a_request_holds_the_users_lock(conn: store.Connection) -> None:
     Here that is the test's transaction, so another connection still finds the lock taken after the
     request. That the lock makes others wait is tested in test_store.py with two real connections.
     """
-    from conftest import open_connection
+    from conftest import TEST_USER, open_connection
 
     store.save_settings(conn, store.SolverSettings("America/Los_Angeles"))
     other = open_connection()
     try:
         with other.transaction():
+            store.set_user(other, TEST_USER)
             assert store.try_lock_user(other)  # free before any request
         assert TestClient(app=api.app).get(f"/api/weeks/{WEEK}").status_code == 200
         with other.transaction():
+            store.set_user(other, TEST_USER)
             assert not store.try_lock_user(other)
     finally:
         other.close()

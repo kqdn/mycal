@@ -32,9 +32,15 @@ def test_database() -> Iterator[store.Connection]:
     conn.close()
 
 
+# The user every test acts for, unless it sets another.
+TEST_USER = store.PLACEHOLDER_USER
+
+
 @pytest.fixture
 def conn(test_database: store.Connection) -> Iterator[store.Connection]:
     with test_database.transaction(force_rollback=True), store.shared(test_database):
+        store.set_user(test_database, TEST_USER)
+        store.ensure_state(test_database)
         yield test_database
 
 
