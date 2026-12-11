@@ -164,24 +164,33 @@ def migrate_database(admin_url: str | None = None) -> list[str]:
     try:
         prepare(conn)
         ran = migrate(conn)
-        if extra := unexpected_access(conn):
-            raise AccessProblem(ran, extra)
+        grants, policies = unexpected_access(conn), missing_policies(conn)
+        if grants or policies:
+            raise AccessProblem(ran, grants, policies)
         return ran
     finally:
         conn.close()
 
 
 class AccessProblem(Exception):
-    """After migrating, someone other than the owner, mycal_app and mycal_job can use our objects."""
+    """After migrating, who can use our objects isn't right: someone other than the owner, mycal_app and
+    mycal_job has a grant, or one of our roles has a grant on a row-level-security table no policy covers."""
 
-    def __init__(self, ran: list[str], grants: list[str]) -> None:
+    def __init__(self, ran: list[str], grants: list[str], policies: list[str] | None = None) -> None:
         self.ran = ran
         self.grants = grants
+        self.policies = policies or []
+        problems = []
+        if grants:
+            problems.append(
+                "only the owner, mycal_app and mycal_job should have access, and these grants remain: " + "; ".join(grants)
+            )
+        if self.policies:
+            problems.append(
+                "these grants have no row-level security policy, so the role would see no rows: " + "; ".join(self.policies)
+            )
         applied = f"Applied {', '.join(ran)}, but " if ran else ""
-        super().__init__(
-            f"{applied}only the owner, mycal_app and mycal_job should have access, and these grants remain: "
-            + "; ".join(grants)
-        )
+        super().__init__(applied + "; and ".join(problems))
 
 
 _OUR_ROLES = ("mycal_app", "mycal_job")
@@ -217,6 +226,39 @@ def unexpected_access(conn: Connection) -> list[str]:
         (list(_OUR_ROLES),),
     ).fetchall()
     return [f"{row['grantee']} on {row['kind']} {row['name']}" for row in rows]
+
+
+def missing_policies(conn: Connection) -> list[str]:
+    """Tables under row-level security where one of our roles is granted a command no policy lets it use,
+    as "<table>: <role> <COMMAND>" lines. Empty is right.
+
+    Who is supposed to use a table comes from its grants, so a table only mycal_job is granted needs only
+    a mycal_job policy. Without a matching policy, Postgres doesn't refuse: the role silently sees and
+    changes no rows (Supabase's ensure_rls trigger did that to schema_migrations; migration 008).
+    A policy counts for a role if it names the role, a role it inherits (ours inherit none), or PUBLIC.
+    """
+    rows = conn.execute(
+        """
+        SELECT c.relname AS table_name, r.role, cmd.name AS command
+        FROM pg_class c
+        CROSS JOIN unnest(%s::text[]) AS r(role)
+        CROSS JOIN (VALUES ('SELECT', 'r'), ('INSERT', 'a'), ('UPDATE', 'w'), ('DELETE', 'd')) AS cmd(name, code)
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND c.relrowsecurity
+          AND EXISTS (SELECT FROM pg_roles WHERE rolname = r.role)
+          AND has_table_privilege(r.role, c.oid, cmd.name)
+          AND NOT EXISTS (
+              SELECT FROM pg_policy p
+              WHERE p.polrelid = c.oid AND p.polcmd IN ('*', cmd.code)
+                AND EXISTS (
+                    SELECT FROM unnest(p.polroles) AS applies(oid)
+                    WHERE applies.oid = 0 OR pg_has_role(r.role, applies.oid, 'USAGE')
+                )
+          )
+        ORDER BY 1, 2, array_position(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'], cmd.name)
+        """,
+        (list(_OUR_ROLES),),
+    ).fetchall()
+    return [f"{row['table_name']}: {row['role']} {row['command']}" for row in rows]
 
 
 def _configure(conn: Connection) -> None:
@@ -330,8 +372,12 @@ class SchemaStatus:
     unknown: list[str]  # migrations the database had that this code doesn't have (say, after rolling the code back)
 
 
+def _migrations_table_exists(conn: Connection) -> bool:
+    return conn.execute("SELECT to_regclass('public.schema_migrations') AS t").fetchone()["t"] is not None
+
+
 def _applied(conn: Connection) -> dict[int, str]:
-    if conn.execute("SELECT to_regclass('public.schema_migrations') AS t").fetchone()["t"] is None:
+    if not _migrations_table_exists(conn):
         return {}
     return {row["version"]: row["name"] for row in conn.execute("SELECT version, name FROM schema_migrations")}
 
@@ -380,8 +426,20 @@ def check_schema(url: str | None = None) -> None:
     if _shared is not None:
         return  # tests migrate once per run (tests/conftest.py)
     with psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row, prepare_threshold=None) as conn:
-        status = schema_status(conn)
+        check_schema_on(conn)
+
+
+def check_schema_on(conn: Connection) -> None:
+    """check_schema on an open connection, as whichever role it is."""
+    status = schema_status(conn)
     _refuse_unknown(status)
+    if status.missing and len(status.missing) == len(migrations()) and _migrations_table_exists(conn):
+        # migrate() creates the table and records the migrations in one transaction, so an existing
+        # table with no rows visible means they're hidden from this role, not missing.
+        raise SchemaMismatch(
+            "schema_migrations exists, but this role sees none of its rows: row-level security is probably "
+            "on for it without a policy for this role (migration 008 adds one). Nothing was changed."
+        )
     if status.missing:
         raise SchemaMismatch(
             f"The database is missing migrations: {', '.join(status.missing)}. "

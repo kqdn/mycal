@@ -373,6 +373,66 @@ def test_only_the_owner_and_our_roles_can_use_our_objects() -> None:
         admin.close()
 
 
+def test_the_versions_are_under_row_level_security_and_our_roles_read_them() -> None:
+    admin = open_admin_connection()
+    try:
+        row = admin.execute("SELECT relrowsecurity FROM pg_class WHERE oid = 'schema_migrations'::regclass").fetchone()
+        assert row["relrowsecurity"]  # as Supabase's ensure_rls trigger leaves it (migration 008)
+        for role in ("mycal_app", "mycal_job"):
+            with admin.transaction(force_rollback=True):
+                admin.execute(f"SET LOCAL ROLE {role}")
+                assert store.schema_status(admin) == store.SchemaStatus([], [])
+    finally:
+        admin.close()
+
+
+def test_versions_hidden_by_row_level_security_are_named_as_such() -> None:
+    admin = open_admin_connection()
+    try:
+        with admin.transaction(force_rollback=True):
+            admin.execute("DROP POLICY schema_versions_readable ON schema_migrations")  # Supabase before 008
+            assert store.missing_policies(admin) == [
+                "schema_migrations: mycal_app SELECT",
+                "schema_migrations: mycal_job SELECT",
+            ]
+            admin.execute("SET LOCAL ROLE mycal_app")
+            with pytest.raises(store.SchemaMismatch, match="sees none of its rows: row-level security"):
+                store.check_schema_on(admin)
+    finally:
+        admin.close()
+
+
+def test_the_policy_check_follows_each_tables_grants() -> None:
+    admin = open_admin_connection()
+    try:
+        assert store.missing_policies(admin) == []
+        with admin.transaction(force_rollback=True):
+            admin.execute("CREATE TABLE job_only (id int)")
+            admin.execute("ALTER TABLE job_only ENABLE ROW LEVEL SECURITY")
+            admin.execute("GRANT SELECT, DELETE ON job_only TO mycal_job")
+            assert store.missing_policies(admin) == ["job_only: mycal_job SELECT", "job_only: mycal_job DELETE"]
+            admin.execute("CREATE POLICY job_reads ON job_only FOR SELECT TO mycal_job USING (true)")
+            assert store.missing_policies(admin) == ["job_only: mycal_job DELETE"]
+            admin.execute("CREATE POLICY job_deletes ON job_only FOR DELETE TO mycal_job USING (true)")
+            assert store.missing_policies(admin) == []  # mycal_app has no grant on it, so needs no policy
+            admin.execute("GRANT SELECT ON job_only TO mycal_app")
+            assert store.missing_policies(admin) == ["job_only: mycal_app SELECT"]  # mycal_job's policy isn't mycal_app's
+    finally:
+        admin.close()
+
+
+def test_mycal_migrate_names_grants_without_a_policy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def leaves_a_table_unreadable(url: str | None = None) -> list[str]:
+        raise store.AccessProblem([], [], ["schema_migrations: mycal_app SELECT"])
+
+    monkeypatch.setattr(store, "migrate_database", leaves_a_table_unreadable)
+    assert migrate.main([]) == 1
+    error = capsys.readouterr().err
+    assert "no row-level security policy" in error and "schema_migrations: mycal_app SELECT" in error
+
+
 def test_mycal_migrate_refuses_extra_grants(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     def leaves_a_grant(url: str | None = None) -> list[str]:
         raise store.AccessProblem(["007_no_supabase_api_access.sql"], ["anon on table items"])
