@@ -137,30 +137,27 @@ a.tab {
   color: var(--attention-text);
 }
 
-/* Notifications spike (Milestone 11 step a): shown only in the installed app, until it subscribes. */
+/* Notifications banner (DESIGN.md, Notifications): only in the installed app, while notifications are off. */
 
-.push-spike {
+.notifications-banner {
   margin: 12px 16px 0;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
-.push-spike-text {
+.notifications-banner-text {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 0;
+  min-width: 200px;
   flex: 1;
 }
 
-.push-spike-json {
-  width: 100%;
-  font: 12px / 1.4 ui-monospace, monospace;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--attention-border);
-  border-radius: 8px;
-  padding: 6px 8px;
-  resize: none;
+.notifications-banner-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 
 /* Check-ins waiting for an answer (DESIGN.md, Check-ins) */
@@ -2431,7 +2428,7 @@ button.project-card:hover {
       calc(96px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   }
 
-  .push-spike {
+  .notifications-banner {
     margin: calc(24px + env(safe-area-inset-top)) 20px 0;
   }
 
@@ -2576,8 +2573,8 @@ button.project-card:hover {
     border-color: var(--block-done-border);
   }
 
-  /* The notifications spike's banner sits over the pager's top. */
-  .push-spike {
+  /* The notifications banner sits over the pager's top. */
+  .notifications-banner {
     position: relative;
     z-index: 21;
   }
@@ -2853,8 +2850,8 @@ button.project-card:hover {
     display: none;
   }
 
-  .push-spike + .content,
-  .push-spike + * + .content {
+  .notifications-banner + .content,
+  .notifications-banner + * + .content {
     padding-top: 16px;
   }
 

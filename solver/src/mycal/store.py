@@ -1058,9 +1058,46 @@ def was_deleted(conn: Connection, user_id: UUID) -> bool:
 def delete_user(conn: Connection) -> None:
     """Delete every row the current user owns and remember the account as deleted."""
     user_id = _required_user(conn)
-    for table in reversed(USER_TABLES + ("state", "proposal")):
+    for table in reversed(USER_TABLES + ("state", "proposal", "push_subscriptions")):
         conn.execute(f"DELETE FROM {table} WHERE user_id = app_user()")
     conn.execute("INSERT INTO deleted_users (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
+
+
+# Push subscriptions (Milestone 11e). Not a user table: proposals and Accept never touch them.
+
+
+@dataclass(frozen=True)
+class PushSubscription:
+    """One device's Web Push subscription: where to send, and the keys that encrypt for it."""
+
+    endpoint: str
+    p256dh: str
+    auth: str
+
+
+def save_push_subscription(conn: Connection, subscription: PushSubscription) -> None:
+    """Save this device's subscription for the current user, taking the endpoint over from any other user.
+
+    Goes through save_push_subscription() in the database (migration 004), which may move a row
+    row-level security hides from the caller; mycal_app can't insert or update the table itself.
+    """
+    _required_user(conn)
+    conn.execute(
+        "SELECT save_push_subscription(%s, %s, %s)", (subscription.endpoint, subscription.p256dh, subscription.auth)
+    )
+
+
+def delete_push_subscription(conn: Connection, endpoint: str) -> bool:
+    """Forget the current user's subscription for `endpoint`. Whether there was one."""
+    return conn.execute("DELETE FROM push_subscriptions WHERE endpoint = %s AND user_id = app_user()", (endpoint,)).rowcount > 0
+
+
+def push_subscriptions(conn: Connection) -> list[PushSubscription]:
+    """The current user's subscriptions, oldest first."""
+    rows = conn.execute(
+        "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = app_user() ORDER BY created_at, endpoint"
+    )
+    return [PushSubscription(row["endpoint"], row["p256dh"], row["auth"]) for row in rows]
 
 
 class ClaimRefused(Exception):

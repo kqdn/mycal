@@ -58,6 +58,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -65,7 +66,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mycal import auth, checkins, projects, store
 from mycal.store import Connection
@@ -423,6 +424,65 @@ def delete_account() -> Response:
             log.error("deleting a login: %s", error)
             raise HTTPException(status_code=502, detail=LOGIN_NOT_DELETED) from error
     log.info("deleted an account")
+    return Response(status_code=204)
+
+
+# Push subscriptions (Milestone 11e). The check-in job POSTs to whatever endpoint is stored, so only
+# known push services are accepted: a host equal to one of these, or under one ("*." entries).
+PUSH_SERVICES = ("*.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com", "*.notify.windows.com")
+NOT_A_PUSH_SERVICE = "Notifications can only be sent through Apple's, Google's, Mozilla's or Microsoft's push service."
+
+
+def is_push_service(endpoint: str) -> bool:
+    """Whether `endpoint` is an https URL on a known push service (PUSH_SERVICES)."""
+    try:
+        url = urlsplit(endpoint)
+        port = url.port
+    except ValueError:
+        return False
+    host = (url.hostname or "").lower()
+    if url.scheme != "https" or url.username or url.password or port not in (None, 443) or not host:
+        return False
+    for service in PUSH_SERVICES:
+        if service.startswith("*."):
+            if host.endswith(service[1:]) and len(host) > len(service) - 1:
+                return True
+        elif host == service:
+            return True
+    return False
+
+
+class PushKeysIn(BaseModel):
+    p256dh: str = Field(min_length=1, max_length=200)
+    auth: str = Field(min_length=1, max_length=100)
+
+
+class PushSubscriptionIn(BaseModel):
+    """A browser's PushSubscription.toJSON(), less expirationTime."""
+
+    endpoint: str = Field(min_length=1, max_length=1000)
+    keys: PushKeysIn
+
+
+class PushEndpointIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=1000)
+
+
+@app.put("/api/push-subscription", status_code=204)
+def save_push_subscription(body: PushSubscriptionIn) -> Response:
+    """Save this device's subscription for the signed-in user; a device signed in as someone else moves over."""
+    if not is_push_service(body.endpoint):
+        raise HTTPException(status_code=422, detail=NOT_A_PUSH_SERVICE)
+    with database() as (conn, _):
+        store.save_push_subscription(conn, store.PushSubscription(body.endpoint, body.keys.p256dh, body.keys.auth))
+    return Response(status_code=204)
+
+
+@app.delete("/api/push-subscription", status_code=204)
+def delete_push_subscription(body: PushEndpointIn) -> Response:
+    """Stop sending to this device. 204 even if it wasn't saved (or belongs to someone else now)."""
+    with database() as (conn, _):
+        store.delete_push_subscription(conn, body.endpoint)
     return Response(status_code=204)
 
 

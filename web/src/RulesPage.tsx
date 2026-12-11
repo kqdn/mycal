@@ -3,6 +3,8 @@ import { AccountSection, type Account } from './AccountSection'
 import { listFrames, listRules, loadWeek, WeekError } from './api'
 import { FrameDialog } from './FrameDialog'
 import { BackIcon } from './icons'
+import { NotificationsSection } from './NotificationsSection'
+import type { Notifications } from './useNotifications'
 import type { Draft } from './draft'
 import { frameDetail, frameLabel, type FrameForm, type FrameOut } from './frameForm'
 import { RuleDialog } from './RuleDialog'
@@ -19,13 +21,14 @@ interface Props {
   resume?: Draft | null // Back to edit: open this frame or rule dialog as it was
   onResumed?: () => void // the resumed dialog is open, so it isn't opened again
   account: Account // the Account group, after Frames and rules
+  notifications: Notifications // the Notifications group, after Account
 }
 
 type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; rows: T[] }
 type Focus = { section: 'frame' | 'rule'; ids: Set<string>; edited?: string; deleted: boolean }
 
-/** The Settings page (web/DESIGN.md, "Settings"): Frames and rules, then Account. */
-export function RulesPage({ week, backLabel, onBack, onChanged, resume, onResumed, account }: Props) {
+/** The Settings page (web/DESIGN.md, "Settings"): Frames and rules, then Account, then Notifications. */
+export function RulesPage({ week, backLabel, onBack, onChanged, resume, onResumed, account, notifications }: Props) {
   const [frames, setFrames] = useState<Load<FrameOut>>({ status: 'loading' })
   const [rules, setRules] = useState<Load<RuleOut>>({ status: 'loading' })
   const [reload, setReload] = useState(0)
@@ -202,6 +205,7 @@ export function RulesPage({ week, backLabel, onBack, onChanged, resume, onResume
         </section>
 
         <AccountSection account={account} />
+        <NotificationsSection notifications={notifications} />
       </div>
 
       {frameDialog && (

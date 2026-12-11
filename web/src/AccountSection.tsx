@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 /** The signed-in account, and the ways out of it (AuthGate). */
 export interface Account {
+  userId: string
   email: string | null
   signOut: () => Promise<void>
   deleteAccount: () => Promise<void> // throws with the server's sentence if it refuses

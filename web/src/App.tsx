@@ -29,7 +29,8 @@ import { SettingsSwipe } from './SettingsSwipe'
 import { isPagerView } from './swipe'
 import { Pager } from './Pager'
 import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
-import { PushSpike } from './PushSpike'
+import { NotificationsBanner } from './NotificationsBanner'
+import { useNotifications } from './useNotifications'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
 import { pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
@@ -85,6 +86,7 @@ function setUrl(url: string): void {
 }
 
 export default function App({ account }: { account: Account }) {
+  const notifications = useNotifications(account.userId)
   const [weekStart, setWeekStart] = useState(weekFromUrl)
   const [view, setView] = useState(viewFromUrl)
   // The page Settings was opened from: its back link names it and the bottom bar lights it (Week when
@@ -613,6 +615,7 @@ export default function App({ account }: { account: Account }) {
       resume={pageResume(['frame', 'rule'])}
       onResumed={clearResume}
       account={account}
+      notifications={notifications}
     />
   )
   const weekPage = (
@@ -793,7 +796,7 @@ export default function App({ account }: { account: Account }) {
           newBlocked={waiting ? 'Accept or Discard the proposed change first' : null}
         />
       </div>
-      <PushSpike />
+      <NotificationsBanner notifications={notifications} />
       <ShortcutsHelp />
 
       {view === 'settings' && (phone ? <SettingsSwipe onBack={() => show(settingsFrom)}>{settingsPage}</SettingsSwipe> : settingsPage)}

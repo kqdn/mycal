@@ -252,7 +252,7 @@ Blocks are clickable, but a block's height comes from its length (a 15 min block
 
 ## Check-ins (Milestone 7)
 
-When a checkable session ends, the page asks how it went. Push notifications wait for the PWA install, so for now the asking happens on the Week page.
+When a checkable session ends, the page asks how it went. Notifications (Milestone 11e, see Notifications) will point to the same check-in; until the server sends them, the asking happens on the Week page.
 
 - **Banner:** above the grid, in the attention style (orange: check-ins need you), on any week while something waits. Title: "1 session to check in" or "3 sessions to check in". Then one row per session, earliest first, at least 56px tall with a 1px `--attention-ring` line between rows: the title (15px / 600) and its day and time under it (12px `--text-muted`), with " · Waiting for your choice" for an Ask that went unanswered, and a "Check in" secondary button on the right. Clicking anywhere on the row does the same as its button (Dec 10); the row dims to 70% while pressed. Keyboards and screen readers use the button.
 - **Refreshing:** the page asks the server for the list when it loads, after every change, and every minute. A session left unanswered for 4 hours counts as No, and that can re-plan, so when the server's list changes on its own, the week reloads.
@@ -356,7 +356,7 @@ A page where work frames and rules (constraints) are viewed, added, edited and d
 - **Top bar:** the "New item" button shows only on the Week page.
 - **Coming back to Week:** the Week page fetches its week again every time it is shown, so it always shows the plan made after the last save here.
 - **Title row:** eyebrow "Your planner", page title "Settings" (Space Grotesk 28px / 600). No week arrows: frames and rules apply to every week.
-- **Groups:** headings split the page into "Frames and rules" (the Work frames and Rules sections below) and "Account" after it (see Signing in). Each heading is Space Grotesk 18px / 600 `--text`, a size up from the 13px section labels under it, with 16px to its first section.
+- **Groups:** headings split the page into "Frames and rules" (the Work frames and Rules sections below), "Account" after it (see Signing in), and "Notifications" last (see Notifications). Each heading is Space Grotesk 18px / 600 `--text`, a size up from the 13px section labels under it, with 16px to its first section.
 - **Column:** the headings and sections stack in one column, at most 720px wide, left-aligned inside the content area, with a 32px gap between them. Wider rows would put the row text far from its chevron.
 - **Loading:** while the page loads, each section shows its header and a card with one 56px row reading "Loading..." in 13px `--text-muted`. If loading fails, the page attention banner shows "Couldn't load frames and rules" with the server's message.
 
@@ -540,6 +540,21 @@ The second group on Settings, under "Frames and rules", with the same 18px Space
 
 Every way out (Sign out, deleting the account, the server refusing the token) clears the cached weeks and unmounts the app, which drops every form it held, the dialogs' drafts for Back to edit included (they live only in memory), so nothing typed is left on the device for the next person. The app is keyed by the account, so signing in as someone else starts fresh.
 
+Sign out and Delete account also turn this device's notifications off (see Notifications). The server refusing the token doesn't: an expired session on your own phone shouldn't quietly stop check-ins.
+
+## Notifications (Milestone 11e)
+
+A notification when a checkable session ends, so the check-in doesn't wait for the app to be opened. Each device turns them on for itself; the server keeps one subscription per device, and a device belongs to one account at a time.
+
+- **Banner:** in the installed app only (opened from the Home Screen; iOS has no Web Push in a Safari tab), while notifications are off on the device and until "Not now" hides it on that device. It sits where the old spike banner sat (under the top safe area on a phone). Text: "Check-in notifications" (banner title) over "Get a notification when a session ends, so you can check in." (banner body). On the right, wrapping under the text when narrow: "Not now" (secondary) and "Enable notifications" (primary), 8px apart. Enable asks for permission (iOS only shows the prompt for a tap), subscribes and saves; it reads "Turning on..." meanwhile. If it fails, the body shows why and the button reads "Try again". Once on, the banner goes.
+- **Settings group:** "Notifications", the last group, with the same heading and a card like Account's. One line (15px) for where the device stands, and a secondary button where it can change:
+  - On: "On for this device: you get a notification when a session ends." and "Turn off".
+  - Off: "Off for this device. Turn them on to get a notification when a session ends." and "Turn on".
+  - Blocked (permission refused): "Notifications are blocked for MyCal. Allow them in your device settings, then come back." No button: only the device's settings can undo it.
+  - No Web Push here (a Safari tab on an iPhone): "Add MyCal to your Home Screen to get notifications." No button.
+  - The buttons read "Turning on..." or "Turning off..." while they run; a failure shows under the line in 12px `--attention-strong`.
+- **Signing in as someone else on the device:** the subscription is remembered with the account it was saved for. If a different account signs in while one is still there (the last session expired instead of signing out), it is replaced with a fresh one for the new account, without a prompt, so one account's check-ins never reach another's screen.
+
 ## Today view (Milestone 10)
 
 The prototype's Today screen, adapted from a phone to the desktop page. It shows the day as a list, ticks sessions off, and fills a daily bar.
@@ -616,7 +631,7 @@ The prototype's phone screens (Today, Check-in, Project), for the installed app 
   - **Not taken from the prototype:** "Pinned. Ended 12 minutes ago.", "fills today's bar", and "Runs this item's on-miss policy" (the choice buttons show the policy as already picked).
 - **Project page** (Dec 10, after the prototype's phone Project screen): under the title, the due line (15px `--text-muted`) with the status pill beside it, so the bar card below drops its own title, due line and pill. Edit project is a full-width secondary button under the bar card instead of beside the title. Each subtask is its own card (`--surface`, 1px `--border`, radius `--radius-input`, at least 64px, 8px apart); a done one takes Today's done colors (`--block-done-bg`, `--block-done-border`). Not taken from the prototype: "All remaining work is placed before the deadline." (only the at-risk line exists), the "Other projects" section and "See options".
 - **Placed by you** (Dec 10, phone and desktop): a session moved by hand, which the planner won't move, shows the lock icon (14px, `--text-muted`, labelled "Placed by you") on Today's card just before its circle and on a project's subtask just before its hours, as Week's blocks already do. Not on a session already done or missed, or on a fixed event. Unlock is in the Week popover.
-- **Notifications spike banner:** sits under the top safe area.
+- **Notifications banner:** sits under the top safe area (see Notifications).
 
 ## Keyboard shortcuts
 

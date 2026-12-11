@@ -1,4 +1,7 @@
-// Web Push for the installed app (Milestone 11 step a, the notifications spike).
+// Web Push: check-in notifications (Milestone 11 step a, the spike, then step e). The browser's subscription is
+// saved to the API for the signed-in user, which sends to it when a session ends.
+
+import { apiFetch } from './auth'
 
 /** The VAPID public key from VITE_VAPID_PUBLIC_KEY (web/.env.local, see web/.env.example), or null if unset. */
 export const VAPID_PUBLIC_KEY: string | null = import.meta.env.VITE_VAPID_PUBLIC_KEY || null
@@ -50,6 +53,121 @@ export async function subscribe(): Promise<PushSubscription> {
     userVisibleOnly: true,
     applicationServerKey: base64UrlToBytes(VAPID_PUBLIC_KEY),
   })
+}
+
+// localStorage keys: the user this device's subscription was saved for, and "Not now" on the banner.
+const SAVED_FOR = 'mycal.push.savedFor'
+const NOT_NOW = 'mycal.push.notNow'
+
+/** The part of localStorage these functions use, so tests can pass a stand-in. */
+export type KeyValue = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
+function storage(): KeyValue | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null // private browsing on some browsers, or no window in tests
+  }
+}
+
+/** What the API's PUT /api/push-subscription takes: the endpoint and its two keys. */
+export function subscriptionBody(subscription: PushSubscriptionJSON): { endpoint: string; keys: { p256dh: string; auth: string } } {
+  const { endpoint, keys } = subscription
+  if (!endpoint || !keys?.p256dh || !keys.auth) throw new Error("This browser's subscription has no keys.")
+  return { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }
+}
+
+/** The server's `detail` sentence, or a stand-in with the status. */
+async function refusal(response: Response): Promise<Error> {
+  const body = (await response.json().catch(() => null)) as { detail?: unknown } | null
+  return new Error(typeof body?.detail === 'string' ? body.detail : `The server answered ${response.status}.`)
+}
+
+/** Save `subscription` for `userId` on the server, and remember who it was saved for. */
+export async function saveSubscription(subscription: PushSubscriptionJSON, userId: string, kv = storage()): Promise<void> {
+  const response = await apiFetch('/api/push-subscription', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(subscriptionBody(subscription)),
+  })
+  if (!response.ok) throw await refusal(response)
+  kv?.setItem(SAVED_FOR, userId)
+}
+
+/** Ask the server to stop sending to `endpoint`. Best effort: unsubscribing in the browser stops it anyway. */
+export async function forgetEndpoint(endpoint: string): Promise<void> {
+  try {
+    await apiFetch('/api/push-subscription', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint }),
+    })
+  } catch {
+    // offline: the push service drops the unsubscribed endpoint, and the server deletes it on the 410
+  }
+}
+
+/** Turn notifications on for `userId` from a tap: permission, a subscription, and saving it. */
+export async function turnOnNotifications(userId: string): Promise<void> {
+  const subscription = await subscribe()
+  await saveSubscription(subscription.toJSON(), userId)
+}
+
+/**
+ * Turn notifications off on this device: forget the endpoint on the server (while still signed in), then
+ * unsubscribe in the browser, which kills the endpoint at the push service. Sign out calls it too; Delete
+ * account passes tellServer false, since the server already deleted the row with the account.
+ */
+export async function turnOffNotifications({ tellServer = true } = {}, kv = storage()): Promise<void> {
+  kv?.removeItem(SAVED_FOR)
+  if (!pushSupported()) return
+  const subscription = await currentSubscription().catch(() => null)
+  if (!subscription) return
+  if (tellServer) await forgetEndpoint(subscription.endpoint)
+  await subscription.unsubscribe().catch(() => false)
+}
+
+/** What signing in does about this device's subscription (see syncNotifications). */
+export type SyncStep = 'nothing' | 'save again' | 'replace'
+
+/**
+ * On sign-in, with notifications allowed: a subscription saved for this user is saved again (keys can change);
+ * one saved for someone else, or never saved, is replaced by a fresh one for this user, so a device never sends
+ * one account's check-ins to another. A 401 doesn't unsubscribe, so an expired session keeps its notifications.
+ */
+export function syncStep(state: { allowed: boolean; subscribed: boolean; savedFor: string | null; userId: string }): SyncStep {
+  if (!state.allowed || !state.subscribed) return 'nothing'
+  return state.savedFor === state.userId ? 'save again' : 'replace'
+}
+
+/** Bring this device's subscription in line with the signed-in user (syncStep). Never prompts. */
+export async function syncNotifications(userId: string, kv = storage()): Promise<void> {
+  if (!pushSupported()) return
+  const subscription = await currentSubscription()
+  const step = syncStep({
+    allowed: Notification.permission === 'granted',
+    subscribed: subscription !== null,
+    savedFor: kv?.getItem(SAVED_FOR) ?? null,
+    userId,
+  })
+  if (step === 'nothing' || subscription === null) return
+  if (step === 'save again') {
+    await saveSubscription(subscription.toJSON(), userId, kv)
+    return
+  }
+  kv?.removeItem(SAVED_FOR)
+  await subscription.unsubscribe()
+  await saveSubscription((await subscribe()).toJSON(), userId, kv)
+}
+
+/** Whether "Not now" hid the notifications banner on this device. */
+export function bannerDismissed(kv = storage()): boolean {
+  return kv?.getItem(NOT_NOW) === '1'
+}
+
+/** Hide the notifications banner on this device (Settings can still turn notifications on). */
+export function dismissBanner(kv = storage()): void {
+  kv?.setItem(NOT_NOW, '1')
 }
 
 /** Decode base64url (the VAPID key's format) into bytes. */
