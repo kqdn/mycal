@@ -20,6 +20,7 @@ dependencies = [
 [project.scripts]
 mycal-demo = "mycal.demo:main"
 mycal-api = "mycal.api:main"
+mycal-serve = "mycal.api:serve"
 mycal-import = "mycal.importer:main"
 mycal-migrate = "mycal.migrate:main"
 mycal-job = "mycal.job:main"

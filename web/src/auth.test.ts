@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch, browserTimezone, deleteAccount, googleSignInOptions, onSignedOut, setTokenSource } from './auth'
+import { apiFetch, apiUrl, browserTimezone, deleteAccount, googleSignInOptions, onSignedOut, setTokenSource } from './auth'
+
+describe('apiUrl', () => {
+  it('keeps the path on this origin locally, where Vite forwards /api', () => {
+    expect(apiUrl('/api/check-ins', '')).toBe('/api/check-ins')
+  })
+
+  it('puts the hosted API in front, with or without a trailing slash', () => {
+    expect(apiUrl('/api/check-ins', 'https://mycal-api.fly.dev')).toBe('https://mycal-api.fly.dev/api/check-ins')
+    expect(apiUrl('/api/check-ins', 'https://mycal-api.fly.dev/')).toBe('https://mycal-api.fly.dev/api/check-ins')
+  })
+})
 
 describe('googleSignInOptions', () => {
   it('asks Google for its account picker and comes back to this page', () => {

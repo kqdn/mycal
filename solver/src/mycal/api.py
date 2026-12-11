@@ -51,8 +51,9 @@ timezone only for display.
 from __future__ import annotations
 
 import logging
+import os
 from time import perf_counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -180,8 +181,6 @@ _job: Any = None  # the check-in job's thread (job.Job), when this process runs 
 
 def _start_job() -> Any:
     """Start the check-in job (job.py) on a thread here when $MYCAL_JOB_DATABASE_URL and the VAPID key are set."""
-    import os
-
     from mycal import job
 
     url = os.environ.get(store.JOB_URL_ENV)
@@ -198,6 +197,44 @@ def _start_job() -> Any:
 
 
 app = FastAPI(title="mycal", lifespan=lifespan, dependencies=[Depends(authenticate)])
+
+WEB_ORIGINS_ENV = "MYCAL_WEB_ORIGINS"
+CORS_METHODS = "GET, POST, PUT, DELETE"
+CORS_HEADERS = "Authorization, Content-Type, X-Timezone"  # what web/src/auth.ts apiFetch sends
+
+
+def web_origins() -> set[str]:
+    """The web app's origins allowed to call the API from a browser ($MYCAL_WEB_ORIGINS, comma-separated).
+
+    Hosted, the page (Cloudflare Pages) and the API (Fly) are on different origins, so browsers ask first
+    (CORS). Locally it's empty: Vite forwards /api, so the page and the API share an origin. Requests carry
+    a bearer token, never cookies, so no credentials are allowed.
+    """
+    return {origin.strip().rstrip("/") for origin in os.environ.get(WEB_ORIGINS_ENV, "").split(",") if origin.strip()}
+
+
+@app.middleware("http")
+async def cors(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    origin = request.headers.get("origin")
+    allowed = origin is not None and origin in web_origins()
+    if request.method == "OPTIONS" and origin is not None and "access-control-request-method" in request.headers:
+        if not allowed:
+            return Response(status_code=403)
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": CORS_METHODS,
+                "Access-Control-Allow-Headers": CORS_HEADERS,
+                "Access-Control-Max-Age": "600",
+                "Vary": "Origin",
+            },
+        )
+    response = await call_next(request)
+    if allowed:
+        response.headers["Access-Control-Allow-Origin"] = origin  # type: ignore[assignment]
+    response.headers["Vary"] = "Origin"
+    return response
 
 
 class JobHealthOut(BaseModel):
@@ -3224,3 +3261,22 @@ def main() -> None:
     auth.load_env_file()
 
     uvicorn.run("mycal.api:app", host="127.0.0.1", port=8000, reload=True)
+
+
+def serve() -> None:
+    """`mycal-serve`, the hosted API (Fly, solver/Dockerfile): every address on $PORT, one worker, no reloading.
+
+    One worker, because the check-in job runs on a thread in the process (its lock would also stop a second
+    one). Fly's proxy terminates HTTPS, so the forwarded headers are trusted. Settings come from the
+    environment (Fly secrets); there is no .env in the image.
+    """
+    import uvicorn
+
+    uvicorn.run(
+        "mycal.api:app",
+        host="0.0.0.0",  # noqa: S104 - inside the machine, behind Fly's proxy
+        port=int(os.environ.get("PORT", "8080")),
+        workers=1,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )

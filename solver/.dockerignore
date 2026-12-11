@@ -1,0 +1,13 @@
+# Only pyproject.toml, uv.lock, README.md and src/ go into the image (see Dockerfile).
+# Secrets and my real schedule must never be in it.
+.env
+.env.*
+data/
+weeks/
+.venv/
+tests/
+scripts/
+examples/
+**/__pycache__/
+.pytest_cache/
+fly.toml

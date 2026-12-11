@@ -39,7 +39,15 @@ export function browserTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone
 }
 
-/** fetch() for the API: adds the token and timezone, and signs out on a 401. */
+/**
+ * Where an API path goes. Hosted, the API is on Fly and the page on Cloudflare Pages, so `VITE_API_URL`
+ * (set when building for pages.dev) goes in front; locally it's empty and Vite forwards `/api` itself.
+ */
+export function apiUrl(path: string, base: string = import.meta.env.VITE_API_URL ?? ''): string {
+  return base.replace(/\/+$/, '') + path
+}
+
+/** fetch() for the API (at apiUrl): adds the token and timezone, and signs out on a 401. */
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const token = await tokenSource()
   const headers: Record<string, string> = {
@@ -47,7 +55,7 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     ...(init.headers as Record<string, string> | undefined),
   }
   if (token) headers.Authorization = `Bearer ${token}`
-  const response = await fetch(input, { ...init, headers })
+  const response = await fetch(apiUrl(input), { ...init, headers })
   if (response.status === 401 && signedOut) signedOut(await detailOf(response.clone()))
   return response
 }
