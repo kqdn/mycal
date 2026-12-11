@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { signInWithGoogle, supabase } from './auth'
+import { readCheckInLink, rememberCheckInLink } from './checkInLink'
 
 /** The sign-in screen (web/DESIGN.md, "Signing in"): one card, one way in, Google. */
 export function SignIn({ notice }: { notice: string | null }) {
@@ -9,6 +10,9 @@ export function SignIn({ notice }: { notice: string | null }) {
   async function start() {
     setStarting(true)
     setError(null)
+    // A tapped notification's check-in survives the trip to Google (which returns to the bare page address).
+    const link = readCheckInLink(window.location.search)
+    if (link) rememberCheckInLink(link)
     try {
       await signInWithGoogle() // leaves the page for Google's on success
     } catch (failure) {

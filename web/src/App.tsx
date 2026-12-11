@@ -30,6 +30,13 @@ import { isPagerView } from './swipe'
 import { Pager } from './Pager'
 import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
 import { NotificationsBanner } from './NotificationsBanner'
+import {
+  CHECK_IN_LINK_EVENT,
+  linkOutcome,
+  readCheckInLink,
+  takeRememberedCheckInLink,
+  type CheckInLink,
+} from './checkInLink'
 import { useNotifications } from './useNotifications'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
@@ -87,8 +94,13 @@ function setUrl(url: string): void {
 
 export default function App({ account }: { account: Account }) {
   const notifications = useNotifications(account.userId)
-  const [weekStart, setWeekStart] = useState(weekFromUrl)
-  const [view, setView] = useState(viewFromUrl)
+  // A tapped check-in notification (checkInLink.ts): from the address, or kept across signing in.
+  const [link, setLink] = useState<CheckInLink | null>(
+    () => readCheckInLink(window.location.search) ?? takeRememberedCheckInLink(),
+  )
+  const [weekStart, setWeekStart] = useState(() => (link ? mondayOf(link.week) : weekFromUrl()))
+  const [view, setView] = useState<View>(() => (link ? 'week' : viewFromUrl()))
+  const [info, setInfo] = useState<Problem | null>(null) // a neutral note, like "Already checked in"
   // The page Settings was opened from: its back link names it and the bottom bar lights it (Week when
   // Settings is opened from the address or the desktop tab).
   const [settingsFrom, setSettingsFrom] = useState<BarTab>('week')
@@ -225,6 +237,39 @@ export default function App({ account }: { account: Account }) {
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
+
+  // Tapping a check-in notification (web/DESIGN.md, "Notifications"): show its week, and drop `check-in`
+  // from the address so Back or a reload doesn't open it again. With the app already open, the service
+  // worker's message arrives as CHECK_IN_LINK_EVENT (push.ts) and opens it the same way, without a reload.
+  useEffect(() => {
+    if (link) window.history.replaceState(null, '', urlFor('week', mondayOf(link.week)))
+    const onLink = (event: Event) => {
+      const next = (event as CustomEvent<CheckInLink>).detail
+      setOpen(null)
+      setInfo(null)
+      setUrl(urlFor('week', mondayOf(next.week)))
+      setWeekStart(mondayOf(next.week))
+      setView('week')
+      setLink(next)
+    }
+    window.addEventListener(CHECK_IN_LINK_EVENT, onLink)
+    return () => window.removeEventListener(CHECK_IN_LINK_EVENT, onLink)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
+  }, [])
+
+  // Open the linked check-in once its week has loaded. While a new plan waits, check-ins are blocked, so
+  // the link waits too and opens once the plan is accepted or discarded. Only a session answered by hand
+  // says "Already checked in"; one the 4-hour rule counted as unanswered opens, to answer late.
+  const readyWeek = state.status === 'ready' ? state.week : null
+  useEffect(() => {
+    if (!link || view !== 'week' || !readyWeek || waiting) return
+    if (readyWeek.week_start !== mondayOf(link.week)) return
+    const outcome = linkOutcome(readyWeek.blocks, link.blockId)
+    setLink(null)
+    if (outcome.kind === 'open') setCheckingIn(targetFromBlock(outcome.block))
+    else if (outcome.kind === 'answered') setInfo({ title: 'Already checked in', body: 'You answered this session already.' })
+    else setInfo({ title: 'Nothing to check in', body: "That session isn't on your schedule any more." })
+  }, [link, view, readyWeek, waiting])
 
   // Frames and rules (on Settings) reach every week, so the Week page fetches its week again
   // each time it is shown after that page. Today saves into this week only, so
@@ -650,6 +695,7 @@ export default function App({ account }: { account: Account }) {
       </div>
 
       {pageProblem && <Banner {...pageProblem} onDismiss={() => setPageProblem(null)} />}
+      {info && <Banner {...info} tone="neutral" onDismiss={() => setInfo(null)} />}
       {notice && state.status === 'ready' && (
         <Banner title="Proposed change dropped" body={notice} onDismiss={() => setDismissedNotice(state.week)} />
       )}
@@ -940,9 +986,10 @@ function describe(error: unknown, weekStart: DateString): Problem {
   return { title: "Can't reach the planner", body: 'Start it with uv run mycal-api in solver/.' }
 }
 
-function Banner({ title, body, onDismiss }: Problem & { onDismiss?: () => void }) {
+/** A page banner: orange (attention) when something needs you, neutral when it's only a note. */
+function Banner({ title, body, onDismiss, tone = 'attention' }: Problem & { onDismiss?: () => void; tone?: 'attention' | 'neutral' }) {
   return (
-    <div className="banner" role="status">
+    <div className={tone === 'neutral' ? 'banner neutral' : 'banner'} role="status">
       <div>
         <p className="banner-title">{title}</p>
         <p className="banner-body">{body}</p>

@@ -137,6 +137,16 @@ a.tab {
   color: var(--attention-text);
 }
 
+/* A note, not a problem (DESIGN.md, Notifications: "Already checked in"): nothing needs you. */
+.banner.neutral {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.banner.neutral .banner-body {
+  color: var(--text-muted);
+}
+
 /* Notifications banner (DESIGN.md, Notifications): only in the installed app, while notifications are off. */
 
 .notifications-banner {

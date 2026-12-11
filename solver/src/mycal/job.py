@@ -37,6 +37,7 @@ from psycopg.rows import dict_row
 
 from mycal import api, checkins, store
 from mycal.model import Block, BlockStatus, Item
+from mycal.planner import local_monday
 
 log = logging.getLogger("uvicorn.error.mycal.job")
 
@@ -96,7 +97,8 @@ def notification(block: Block, item: Item, timezone: str, moment: datetime) -> t
     payload = {
         "title": f"Check in: {item.title}",
         "body": f"Ended {when}. How did it go?",
-        "url": f"/?check-in={block.id}",
+        # The page opens it on Week (web/src/checkInLink.ts), so the link names the session's local week.
+        "url": f"/?check-in={block.id}&week={local_monday(block.start, timezone).isoformat()}",
         "tag": f"check-in-{block.id}",  # the same session never shows twice on a device
     }
     ttl = int((block.end + checkins.CHECK_IN_GRACE - moment).total_seconds())

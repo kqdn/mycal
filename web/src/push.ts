@@ -2,6 +2,7 @@
 // saved to the API for the signed-in user, which sends to it when a session ends.
 
 import { apiFetch } from './auth'
+import { CHECK_IN_LINK_EVENT, readCheckInLink } from './checkInLink'
 
 /** The VAPID public key from VITE_VAPID_PUBLIC_KEY (web/.env.local, see web/.env.example), or null if unset. */
 export const VAPID_PUBLIC_KEY: string | null = import.meta.env.VITE_VAPID_PUBLIC_KEY || null
@@ -22,14 +23,20 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
   return navigator.serviceWorker.register('/sw.js')
 }
 
-/** Go where a tapped notification points: the service worker sends { type: 'open', url } to an already open app. */
+/**
+ * Go where a tapped notification points: the service worker sends { type: 'open', url } to an already open app.
+ * A check-in link opens in place (App listens for CHECK_IN_LINK_EVENT), with no reload; anything else loads.
+ */
 export function listenForOpen(): void {
   if (!('serviceWorker' in navigator)) return
   navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
     const data = event.data as { type?: string; url?: string } | null
     if (data?.type !== 'open' || typeof data.url !== 'string') return
     const target = new URL(data.url, window.location.origin)
-    if (target.origin === window.location.origin && target.href !== window.location.href) window.location.assign(target.href)
+    if (target.origin !== window.location.origin) return
+    const link = readCheckInLink(target.search)
+    if (link) window.dispatchEvent(new CustomEvent(CHECK_IN_LINK_EVENT, { detail: link }))
+    else if (target.href !== window.location.href) window.location.assign(target.href)
   })
 }
 

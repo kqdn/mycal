@@ -1,4 +1,4 @@
-// MyCal service worker (Milestone 11 step a). Push and notificationclick only:
+// MyCal service worker (Milestone 11 steps a and e). Push and notificationclick only:
 // no fetch handler and no caching, so the app always loads from the network.
 
 // A new version takes over right away instead of waiting for every window to close.
@@ -13,13 +13,14 @@ self.addEventListener('push', (event) => {
     data = { body: event.data ? event.data.text() : '' }
   }
   // Always show a notification: iOS can revoke the subscription after a push that shows nothing.
-  event.waitUntil(
-    self.registration.showNotification(data.title || 'MyCal', {
-      body: data.body || '',
-      icon: '/icons/icon-192.png',
-      data: { url: data.url || '/', sentAt: data.sentAt || null },
-    }),
-  )
+  // A check-in's tag is its session, so the same session never shows twice on a device (Milestone 11e).
+  const options = {
+    body: data.body || '',
+    icon: '/icons/icon-192.png',
+    data: { url: data.url || '/', sentAt: data.sentAt || null },
+  }
+  if (data.tag) options.tag = data.tag
+  event.waitUntil(self.registration.showNotification(data.title || 'MyCal', options))
 })
 
 self.addEventListener('notificationclick', (event) => {

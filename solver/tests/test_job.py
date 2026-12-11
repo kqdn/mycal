@@ -101,7 +101,8 @@ def test_a_session_that_just_ended_is_notified_once(jobconn: store.Connection) -
     [push] = send.sent
     assert push.payload["title"] == "Check in: Lecture"
     assert push.payload["body"] == "Ended 9:55am. How did it go?"
-    assert push.payload["url"] == f"/?check-in={block.id}"
+    assert push.payload["url"] == f"/?check-in={block.id}&week=2026-11-16"  # the page reads both (checkInLink.ts)
+    assert push.payload["tag"] == f"check-in-{block.id}"
     assert push.ttl == int((block.end + timedelta(hours=4) - NOW).total_seconds())
 
 
