@@ -33,8 +33,10 @@ Storage rules:
       (every connection loads json with load_json).
 
 Migrations are numbered SQL files in migrations/ (001_initial.sql, ...). The
-schema_migrations table records the ones a database has had; a database
-newer than this code is refused.
+schema_migrations table records the ones a database has had. Only
+`uv run mycal-migrate` (migrate.py) runs them; the API and scripts check with
+check_schema and refuse to start on a database that is missing one, or has
+one this code doesn't.
 
 Transactions: connections are in autocommit mode, and session() wraps one
 unit of work (a request, an import) in a transaction. The store's functions
@@ -150,14 +152,18 @@ def connect(url: str | None = None) -> Connection:
     return conn
 
 
-def migrate_database(admin_url: str | None = None) -> None:
-    """Bring the schema up to date, connected as the tables' owner (default: admin_database_url())."""
+def migrate_database(admin_url: str | None = None) -> list[str]:
+    """Bring the schema up to date, connected as the tables' owner (default: admin_database_url()).
+
+    Only `uv run mycal-migrate`, the tests and the one-off SQLite copy call it; everything else uses check_schema.
+    Returns the migrations it ran.
+    """
     if _shared is not None:
-        return  # tests migrate once per run (tests/conftest.py)
+        return []  # tests migrate once per run (tests/conftest.py)
     conn = psycopg.connect(admin_url or admin_database_url(), autocommit=True, row_factory=dict_row)
     try:
         prepare(conn)
-        migrate(conn)
+        return migrate(conn)
     finally:
         conn.close()
 
@@ -240,23 +246,73 @@ def migrations() -> list[tuple[int, str]]:
 SCHEMA_VERSION = max(version for version, _ in migrations())
 
 
-def migrate(conn: Connection) -> None:
-    """Run every migration the database hasn't had yet, in one transaction (one migrator at a time)."""
+class SchemaMismatch(RuntimeError):
+    """The database's migrations don't match this code's; the message names them and what to do."""
+
+
+@dataclass(frozen=True)
+class SchemaStatus:
+    missing: list[str]  # this code's migrations the database hasn't had
+    unknown: list[str]  # migrations the database had that this code doesn't have (say, after rolling the code back)
+
+
+def _applied(conn: Connection) -> dict[int, str]:
+    if conn.execute("SELECT to_regclass('public.schema_migrations') AS t").fetchone()["t"] is None:
+        return {}
+    return {row["version"]: row["name"] for row in conn.execute("SELECT version, name FROM schema_migrations")}
+
+
+def schema_status(conn: Connection) -> SchemaStatus:
+    """How the database's migrations compare with this code's. A version under another file name counts as both."""
+    applied, ours = _applied(conn), dict(migrations())
+    missing = [name for version, name in sorted(ours.items()) if applied.get(version) != name]
+    unknown = [name for version, name in sorted(applied.items()) if ours.get(version) != name]
+    return SchemaStatus(missing, unknown)
+
+
+def _refuse_unknown(status: SchemaStatus) -> None:
+    if status.unknown:
+        raise SchemaMismatch(
+            f"The database has migrations this code doesn't: {', '.join(status.unknown)}. "
+            "Run the code that has them, or restore the database; nothing was changed."
+        )
+
+
+def migrate(conn: Connection) -> list[str]:
+    """Run every migration the database hasn't had yet, in one transaction (one migrator at a time).
+
+    Refuses (SchemaMismatch) a database with a migration this code doesn't have. Returns what it ran.
+    """
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (_LOCKS, _MIGRATE_LOCK))
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations ("
             " version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
         )
-        applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations")}
-        newest = max(applied, default=0)
-        if newest > SCHEMA_VERSION:
-            raise RuntimeError(f"Database schema version {newest} is newer than this code ({SCHEMA_VERSION}); update mycal")
-        for version, name in migrations():
-            if version in applied:
-                continue
+        status = schema_status(conn)
+        _refuse_unknown(status)
+        for name in status.missing:
             conn.execute((MIGRATIONS_DIR / name).read_text())
-            conn.execute("INSERT INTO schema_migrations (version, name) VALUES (%s, %s)", (version, name))
+            conn.execute("INSERT INTO schema_migrations (version, name) VALUES (%s, %s)", (int(name.split("_", 1)[0]), name))
+        return status.missing
+
+
+def check_schema(url: str | None = None) -> None:
+    """Refuse (SchemaMismatch) unless the database has exactly this code's migrations. Never migrates.
+
+    The API, the importer and the claim script call it, so a migration reaches a database only through
+    `uv run mycal-migrate`. Works as mycal_app (migration 005 lets it read schema_migrations).
+    """
+    if _shared is not None:
+        return  # tests migrate once per run (tests/conftest.py)
+    with psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row) as conn:
+        status = schema_status(conn)
+    _refuse_unknown(status)
+    if status.missing:
+        raise SchemaMismatch(
+            f"The database is missing migrations: {', '.join(status.missing)}. "
+            "Apply them with `uv run mycal-migrate` (add --database-url for another database)."
+        )
 
 
 def schema_version(conn: Connection) -> int:

@@ -156,8 +156,13 @@ def known_timezone(name: str | None) -> str:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Bring the schema up to date before serving, as the tables' owner (requests connect as mycal_app)."""
-    store.migrate_database()
+    """Refuse to serve unless the database has exactly this code's migrations. Never migrates: that's
+    `uv run mycal-migrate`, run by hand, so a reload never changes the real database."""
+    try:
+        store.check_schema()
+    except store.SchemaMismatch as error:
+        log.error("%s", error)
+        raise
     yield
 
 

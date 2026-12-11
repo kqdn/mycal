@@ -31,7 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     url = args.database_url or store.admin_database_url()
-    store.migrate_database(url)
+    try:
+        store.check_schema(url)
+    except store.SchemaMismatch as error:
+        print(f"Nothing changed. {error}", file=sys.stderr)
+        return 1
     with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
         store.prepare(conn)
         try:

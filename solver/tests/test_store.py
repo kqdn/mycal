@@ -9,7 +9,10 @@ import pytest
 from mycal import Block, BlockStatus, Constraint, FlexPreset, Item, OnMiss, SolverSettings, Window, WorkFrame
 from mycal import store
 from mycal.model import ItemTemplate, Rule, Series
-from conftest import open_admin_connection, open_connection
+from fastapi.testclient import TestClient
+
+from mycal import api, migrate
+from conftest import TEST_ADMIN_URL, TEST_URL, open_admin_connection, open_connection
 
 pytestmark = pytest.mark.usefixtures("conn")
 
@@ -349,17 +352,78 @@ def test_the_session_time_zone_is_utc(conn: store.Connection) -> None:
     assert store.get_item(conn, saved.id).deadline.utcoffset() == timedelta(0)  # type: ignore[union-attr]
 
 
-def test_a_newer_database_is_refused() -> None:
+def test_a_database_with_a_migration_this_code_lacks_is_refused() -> None:
     admin = open_admin_connection()
     try:
         with admin.transaction(force_rollback=True):
             admin.execute(
-                "INSERT INTO schema_migrations (version, name) VALUES (%s, 'from_the_future.sql')", (store.SCHEMA_VERSION + 1,)
+                "INSERT INTO schema_migrations (version, name) VALUES (%s, '099_from_the_future.sql')", (store.SCHEMA_VERSION + 1,)
             )
-            with pytest.raises(RuntimeError, match="newer"):
+            assert store.schema_status(admin) == store.SchemaStatus(missing=[], unknown=["099_from_the_future.sql"])
+            with pytest.raises(store.SchemaMismatch, match="099_from_the_future.sql"):
                 store.migrate(admin)
     finally:
         admin.close()
+
+
+def test_a_migration_under_another_name_counts_as_missing_and_unknown() -> None:
+    admin = open_admin_connection()
+    first = store.migrations()[0][1]
+    try:
+        with admin.transaction(force_rollback=True):
+            admin.execute("UPDATE schema_migrations SET name = '001_renamed.sql' WHERE version = 1")
+            assert store.schema_status(admin) == store.SchemaStatus(missing=[first], unknown=["001_renamed.sql"])
+    finally:
+        admin.close()
+
+
+def test_the_api_role_reads_the_schema_and_it_matches() -> None:
+    other = open_connection()
+    try:
+        assert store.schema_status(other) == store.SchemaStatus(missing=[], unknown=[])
+    finally:
+        other.close()
+
+
+def test_a_missing_migration_is_named() -> None:
+    admin = open_admin_connection()
+    newest = store.migrations()[-1][1]
+    try:
+        with admin.transaction(force_rollback=True):
+            admin.execute("DELETE FROM schema_migrations WHERE name = %s", (newest,))
+            assert store.schema_status(admin) == store.SchemaStatus(missing=[newest], unknown=[])
+    finally:
+        admin.close()
+
+
+def test_mycal_migrate_says_when_there_is_nothing_to_do(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(store, "_shared", None)
+    assert migrate.main(["--database-url", TEST_ADMIN_URL]) == 0
+    assert capsys.readouterr().out == f"Already up to date (version {store.SCHEMA_VERSION}).\n"
+
+
+def test_the_startup_check_passes_a_matching_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "_shared", None)  # a real connection as mycal_app, as the API makes
+    store.check_schema(TEST_URL)
+
+
+@pytest.mark.parametrize(
+    ("status", "words"),
+    [
+        (store.SchemaStatus(missing=["006_next.sql"], unknown=[]), ["missing", "006_next.sql", "mycal-migrate"]),
+        (store.SchemaStatus(missing=[], unknown=["099_rolled_back.sql"]), ["doesn't", "099_rolled_back.sql"]),
+    ],
+)
+def test_the_api_refuses_to_start_naming_the_migrations(
+    monkeypatch: pytest.MonkeyPatch, status: store.SchemaStatus, words: list[str]
+) -> None:
+    monkeypatch.setattr(store, "_shared", None)
+    monkeypatch.setenv(store.URL_ENV, TEST_URL)  # never the real database
+    monkeypatch.setattr(store, "schema_status", lambda conn: status)
+    with pytest.raises(store.SchemaMismatch) as refused, TestClient(api.app):
+        pass  # entering the client runs the API's startup
+    for word in words:
+        assert word in str(refused.value)
 
 
 def test_the_user_lock_makes_others_wait_and_a_try_skips_a_busy_user() -> None:
