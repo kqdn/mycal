@@ -9,7 +9,17 @@ import type { View } from './shortcuts'
  * page shown. A tab or back/forward scrolls the strip there. Each page scrolls up and down on its own, and pages
  * off screen are inert.
  */
-export function Pager({ view, pages, show }: { view: PagerView; pages: Record<PagerView, ReactNode>; show: (view: View) => void }) {
+export function Pager({
+  view,
+  pages,
+  show,
+  covered = false,
+}: {
+  view: PagerView
+  pages: Record<PagerView, ReactNode>
+  show: (view: View) => void
+  covered?: boolean // Settings is on top: every page is inert, the one shown too, until it's swiped away
+}) {
   const scroller = useRef<HTMLDivElement>(null)
   const index = SWIPE_ORDER.indexOf(view)
   // The page shown as far as the strip knows: the one a swipe is nearest to, or one we scrolled to.
@@ -69,7 +79,12 @@ export function Pager({ view, pages, show }: { view: PagerView; pages: Record<Pa
   return (
     <div className="pager" ref={scroller}>
       {SWIPE_ORDER.map((name) => (
-        <div key={name} className="pager-slot" inert={name !== view} aria-hidden={name === view ? undefined : true}>
+        <div
+          key={name}
+          className="pager-slot"
+          inert={covered || name !== view}
+          aria-hidden={!covered && name === view ? undefined : true}
+        >
           {pages[name]}
         </div>
       ))}

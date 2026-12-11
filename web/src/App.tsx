@@ -24,6 +24,7 @@ import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
 import { newAction, viewFromParam, type BarTab } from './nav'
 import { SettingsButton } from './SettingsButton'
+import { SettingsSwipe } from './SettingsSwipe'
 import { isPagerView } from './swipe'
 import { Pager } from './Pager'
 import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
@@ -558,8 +559,9 @@ export default function App() {
   )
 
   // The pages. On a phone, Today, Week and Projects sit side by side in the Pager's strip, all rendered;
-  // otherwise only the one shown renders.
-  const pagerView = phone && isPagerView(view) ? view : null
+  // otherwise only the one shown renders. On a phone Settings lies over the strip, which stays on the page it
+  // was opened from, so swiping Settings away shows that page under it.
+  const pagerView = phone ? (isPagerView(view) ? view : settingsFrom) : null
   const pager = pagerView !== null
   const projectsPage = (
     <ProjectsPage
@@ -595,6 +597,20 @@ export default function App() {
       }}
       onShowWeek={() => show('week')}
       onSettings={() => show('settings')}
+    />
+  )
+  const settingsPage = (
+    <RulesPage
+      week={weekStart}
+      backLabel={PAGE_NAMES[settingsFrom]}
+      onBack={() => show(settingsFrom)}
+      onChanged={(from) => {
+        // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
+        setDraft(from)
+        show('week')
+      }}
+      resume={pageResume(['frame', 'rule'])}
+      onResumed={clearResume}
     />
   )
   const weekPage = (
@@ -778,20 +794,7 @@ export default function App() {
       <PushSpike />
       <ShortcutsHelp />
 
-      {view === 'settings' && (
-        <RulesPage
-          week={weekStart}
-          backLabel={PAGE_NAMES[settingsFrom]}
-          onBack={() => show(settingsFrom)}
-          onChanged={(from) => {
-            // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
-            setDraft(from)
-            show('week')
-          }}
-          resume={pageResume(['frame', 'rule'])}
-          onResumed={clearResume}
-        />
-      )}
+      {view === 'settings' && (phone ? <SettingsSwipe onBack={() => show(settingsFrom)}>{settingsPage}</SettingsSwipe> : settingsPage)}
 
       {!pager && view === 'projects' && projectsPage}
 
@@ -854,7 +857,12 @@ export default function App() {
       )}
 
       {pagerView ? (
-        <Pager view={pagerView} show={show} pages={{ today: todayPage, week: weekPage, projects: projectsPage }} />
+        <Pager
+          view={pagerView}
+          show={show}
+          covered={view === 'settings'}
+          pages={{ today: todayPage, week: weekPage, projects: projectsPage }}
+        />
       ) : (
         view === 'week' && weekPage
       )}

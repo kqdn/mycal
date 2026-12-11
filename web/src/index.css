@@ -2424,6 +2424,46 @@ button.project-card:hover {
     overflow-x: hidden;
   }
 
+  /* Settings lies over the strip, under the tab bar, as a see-through native horizontal scroller: a gap, the
+     page, a gap, snapping to each, like the check-in screen. A swipe either way scrolls it off, showing the page
+     it was opened from (SettingsSwipe goes back there once a gap is reached). A frame or rule dialog open on it
+     holds it still: horizontal overscroll in the dialog would otherwise chain out to this scroller. */
+  .settings-swipe {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .settings-swipe::-webkit-scrollbar {
+    display: none;
+  }
+
+  .settings-swipe:has(dialog[open]) {
+    overflow-x: hidden;
+  }
+
+  .settings-gap,
+  .settings-screen {
+    flex: 0 0 100%;
+    min-width: 0;
+    height: 100%;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+
+  .settings-screen {
+    background: var(--bg);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
   .pager-slot {
     flex: 0 0 100%;
     min-width: 0;
