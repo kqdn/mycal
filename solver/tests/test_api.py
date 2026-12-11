@@ -106,10 +106,11 @@ def test_an_empty_week_still_shows_its_frames(client: TestClient) -> None:
     assert (week["feasible"], week["blocks"], len(week["frames"])) == (True, [], 7)
 
 
-def test_nothing_imported_is_404() -> None:
+def test_a_user_with_nothing_yet_gets_default_settings_and_a_frame() -> None:
     response = TestClient(app=api.app).get(f"/api/weeks/{WEEK}")
-    assert response.status_code == 404
-    assert "mycal-import" in response.json()["detail"]
+    assert response.status_code == 200
+    assert response.json()["timezone"] == "America/Los_Angeles"  # the browser's, from the stand-in sign-in
+    assert len(response.json()["frames"]) == 5  # weekdays 9 to 6
 
 
 @pytest.mark.parametrize("bad", ["not-a-date", "2026-13-01"])

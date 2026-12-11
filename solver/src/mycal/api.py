@@ -59,14 +59,15 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
 from uuid import UUID
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from mycal import checkins, projects, store
+from mycal import auth, checkins, projects, store
 from mycal.store import Connection
 from mycal.model import Block, BlockStatus, Constraint, FlexPreset, Item, ItemTemplate, OnMiss, Rule, Series, WorkFrame
 from mycal.presets import every_day_session
@@ -109,6 +110,49 @@ from mycal.settings import SolverSettings
 # (uvicorn configures its loggers in the worker process, even with reload).
 log = logging.getLogger("uvicorn.error.mycal")
 
+# The signed-in user a request acts for, and the browser's timezone for a new user's settings (see authenticate).
+_user: ContextVar[UUID] = ContextVar("user")
+_timezone: ContextVar[str] = ContextVar("timezone", default="UTC")
+
+SIGN_IN = "Sign in to see your schedule."
+ACCOUNT_DELETED = "This account was deleted. Sign in again to start a new one."
+
+
+async def authenticate(request: Request) -> None:
+    """Check the request's access token (auth.Verifier) and act for its user; 401 without a good one.
+
+    Every route depends on it (see app). Async, so the user it sets is seen
+    by the route, which runs in a worker thread with a copy of this context.
+    Fetching the signing keys blocks, so it runs in a thread too.
+    """
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail=SIGN_IN, headers={"WWW-Authenticate": "Bearer"})
+    try:
+        verifier = auth.verifier()
+    except RuntimeError as error:
+        log.error("%s", error)
+        raise HTTPException(status_code=503, detail="Sign-in isn't set up on this server yet.") from error
+    try:
+        user = await run_in_threadpool(verifier.user_id, token)
+    except auth.TokenError as error:
+        log.info("refused a token: %s", error)
+        raise HTTPException(status_code=401, detail=SIGN_IN, headers={"WWW-Authenticate": "Bearer"}) from error
+    _user.set(user)
+    _timezone.set(known_timezone(request.headers.get("x-timezone")))
+
+
+def known_timezone(name: str | None) -> str:
+    """`name` if it is an IANA timezone this machine knows, else UTC."""
+    if not name or len(name) > 64:
+        return "UTC"
+    try:
+        ZoneInfo(name)
+    except (ValueError, KeyError, ZoneInfoNotFoundError):
+        return "UTC"
+    return name
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Bring the schema up to date before serving, as the tables' owner (requests connect as mycal_app)."""
@@ -116,7 +160,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="mycal", lifespan=lifespan)
+app = FastAPI(title="mycal", lifespan=lifespan, dependencies=[Depends(authenticate)])
 
 
 PROPOSAL_WAITING = "Accept or discard the proposed change first."
@@ -324,10 +368,6 @@ class WeekOut(BaseModel):
 
 
 
-# The user a request acts for. Until sign-in (Milestone 11d), the placeholder owner of the data that existed before users.
-_user: ContextVar[UUID] = ContextVar("user", default=store.PLACEHOLDER_USER)
-
-
 def now() -> datetime:
     """The current time. Tests replace it to plan as of a fixed moment."""
     return datetime.now(UTC)
@@ -335,7 +375,7 @@ def now() -> datetime:
 
 @contextmanager
 def database() -> Iterator[tuple[Connection, SolverSettings]]:
-    """A connection plus the saved settings. 404 if nothing was imported yet.
+    """A connection plus the signed-in user's settings, setting a new user up first.
 
     The request is one transaction (store.session): committed when it
     returns, rolled back if it raises. It holds the user's lock
@@ -343,14 +383,18 @@ def database() -> Iterator[tuple[Connection, SolverSettings]]:
     time: the page prefetches neighbor weeks, and two requests planning the
     same week at once would both write a plan.
     """
-    with store.session(user_id=_user.get()) as conn:
+    user = _user.get()
+    with store.session(user_id=user) as conn:
+        if store.was_deleted(conn, user):
+            raise HTTPException(status_code=401, detail=ACCOUNT_DELETED, headers={"WWW-Authenticate": "Bearer"})
         store.lock_user(conn)
         settings = store.load_settings(conn)
         if settings is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Nothing imported yet. Run uv run mycal-import weeks/<week-start>.toml in solver/.",
-            )
+            # A new user: default settings in the browser's timezone and a weekday frame (else nothing flexible fits).
+            if store.set_up_user(conn, _timezone.get()):
+                log.info("set up a new user")
+            settings = store.load_settings(conn)
+            assert settings is not None
         yield conn, settings
 
 
@@ -2984,7 +3028,9 @@ def _stored(series_id: UUID | None, stored: dict[UUID, Series]) -> UUID | None:
 
 
 def main() -> None:
-    """Run the API on this machine only, reloading on code changes."""
+    """Run the API on this machine only, reloading on code changes. Settings come from the environment and .env."""
     import uvicorn
+
+    auth.load_env_file()
 
     uvicorn.run("mycal.api:app", host="127.0.0.1", port=8000, reload=True)

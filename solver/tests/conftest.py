@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from uuid import UUID
 
 import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from mycal import store
+from mycal import api, store
 
 TEST_URL = os.environ.get("MYCAL_TEST_DATABASE_URL", "postgresql://mycal_app@localhost:5433/mycal_test")
 TEST_ADMIN_URL = os.environ.get("MYCAL_TEST_ADMIN_DATABASE_URL", "postgresql://localhost:5433/mycal_test")
@@ -37,15 +38,25 @@ def test_database() -> Iterator[store.Connection]:
 
 
 # The user every test acts for, unless it sets another.
-TEST_USER = store.PLACEHOLDER_USER
+TEST_USER = UUID("00000000-0000-4000-8000-00000000000a")
+
+
+async def signed_in_as_test_user() -> None:
+    """Stands in for api.authenticate: every request acts for TEST_USER (test_users.py checks real tokens)."""
+    api._user.set(TEST_USER)
+    api._timezone.set("America/Los_Angeles")
 
 
 @pytest.fixture
 def conn(test_database: store.Connection) -> Iterator[store.Connection]:
-    with test_database.transaction(force_rollback=True), store.shared(test_database):
-        store.set_user(test_database, TEST_USER)
-        store.ensure_state(test_database)
-        yield test_database
+    api.app.dependency_overrides[api.authenticate] = signed_in_as_test_user
+    try:
+        with test_database.transaction(force_rollback=True), store.shared(test_database):
+            store.set_user(test_database, TEST_USER)
+            store.ensure_state(test_database)
+            yield test_database
+    finally:
+        api.app.dependency_overrides.pop(api.authenticate, None)
 
 
 def open_connection(url: str = TEST_URL) -> store.Connection:
