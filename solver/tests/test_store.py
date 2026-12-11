@@ -345,11 +345,42 @@ def test_another_connection_never_sees_uncommitted_work(conn: store.Connection) 
         other.close()
 
 
-def test_the_session_time_zone_is_utc(conn: store.Connection) -> None:
-    assert conn.execute("SHOW TimeZone").fetchone()["TimeZone"] == "UTC"
-    saved = item("Due", deadline=datetime(2026, 11, 20, 23, 59, tzinfo=UTC))
-    store.put_item(conn, saved)
-    assert store.get_item(conn, saved.id).deadline.utcoffset() == timedelta(0)  # type: ignore[union-attr]
+def test_a_session_is_in_utc(conn: store.Connection) -> None:
+    with store.session() as inside:
+        assert inside.execute("SHOW TimeZone").fetchone()["TimeZone"] == "UTC"
+        saved = item("Due", deadline=datetime(2026, 11, 20, 23, 59, tzinfo=UTC))
+        store.put_item(inside, saved)
+        assert store.get_item(inside, saved.id).deadline.utcoffset() == timedelta(0)  # type: ignore[union-attr]
+
+
+def test_only_the_owner_and_our_roles_can_use_our_objects() -> None:
+    admin = open_admin_connection()
+    try:
+        assert store.unexpected_access(admin) == []
+        with admin.transaction(force_rollback=True):
+            admin.execute("CREATE FUNCTION later_one() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+            assert store.unexpected_access(admin) == []  # functions made later don't go to PUBLIC (migration 007)
+            admin.execute("CREATE SEQUENCE later_seq")
+            admin.execute("GRANT USAGE ON SEQUENCE later_seq TO PUBLIC")
+            admin.execute("GRANT SELECT ON items TO PUBLIC")
+            admin.execute("GRANT EXECUTE ON FUNCTION later_one() TO PUBLIC")
+            assert store.unexpected_access(admin) == [
+                "PUBLIC on function later_one()",
+                "PUBLIC on sequence later_seq",
+                "PUBLIC on table items",
+            ]
+    finally:
+        admin.close()
+
+
+def test_mycal_migrate_refuses_extra_grants(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def leaves_a_grant(url: str | None = None) -> list[str]:
+        raise store.AccessProblem(["007_no_supabase_api_access.sql"], ["anon on table items"])
+
+    monkeypatch.setattr(store, "migrate_database", leaves_a_grant)
+    assert migrate.main([]) == 1
+    error = capsys.readouterr().err
+    assert "Applied 007_no_supabase_api_access.sql, but" in error and "anon on table items" in error
 
 
 def test_a_database_with_a_migration_this_code_lacks_is_refused() -> None:

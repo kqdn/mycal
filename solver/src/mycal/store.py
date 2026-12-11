@@ -147,8 +147,8 @@ def connect(url: str | None = None) -> Connection:
     """
     if _shared is not None:
         return _shared
-    conn = psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row)
-    prepare(conn)
+    conn = psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row, prepare_threshold=None)
+    _configure(conn)
     return conn
 
 
@@ -163,15 +163,87 @@ def migrate_database(admin_url: str | None = None) -> list[str]:
     conn = psycopg.connect(admin_url or admin_database_url(), autocommit=True, row_factory=dict_row)
     try:
         prepare(conn)
-        return migrate(conn)
+        ran = migrate(conn)
+        if extra := unexpected_access(conn):
+            raise AccessProblem(ran, extra)
+        return ran
     finally:
         conn.close()
 
 
-def prepare(conn: Connection) -> None:
-    """Session settings every connection needs: UTC timestamps and tagged json."""
-    conn.execute("SET TIME ZONE 'UTC'")
+class AccessProblem(Exception):
+    """After migrating, someone other than the owner, mycal_app and mycal_job can use our objects."""
+
+    def __init__(self, ran: list[str], grants: list[str]) -> None:
+        self.ran = ran
+        self.grants = grants
+        applied = f"Applied {', '.join(ran)}, but " if ran else ""
+        super().__init__(
+            f"{applied}only the owner, mycal_app and mycal_job should have access, and these grants remain: "
+            + "; ".join(grants)
+        )
+
+
+_OUR_ROLES = ("mycal_app", "mycal_job")
+
+
+def unexpected_access(conn: Connection) -> list[str]:
+    """Who, other than each object's owner, mycal_app and mycal_job, may use a table, sequence or
+    function in public (PUBLIC included), as "<grantee> on <kind> <name>" lines. Empty is right
+    (migration 007); `mycal-migrate` refuses to call a migrated database done otherwise.
+    """
+    rows = conn.execute(
+        """
+        SELECT kind, name, CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(grantee) END AS grantee
+        FROM (
+            SELECT CASE c.relkind WHEN 'S' THEN 'sequence' ELSE 'table' END AS kind, c.relname::text AS name,
+                   c.relowner AS owner, acl.grantee
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL aclexplode(c.relacl) acl
+            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+            UNION ALL
+            SELECT 'function', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+                   p.proowner, acl.grantee
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+            WHERE n.nspname = 'public'
+        ) grants
+        WHERE grantee <> owner AND (grantee = 0 OR pg_get_userbyid(grantee) <> ALL(%s))
+        GROUP BY 1, 2, 3
+        ORDER BY 3, 1, 2
+        """,
+        (list(_OUR_ROLES),),
+    ).fetchall()
+    return [f"{row['grantee']} on {row['kind']} {row['name']}" for row in rows]
+
+
+def _configure(conn: Connection) -> None:
+    """What every connection needs on the client side: tagged json, and no prepared statements.
+
+    The API's connections may go through Supabase's transaction pooler, which hands each transaction
+    to whichever server connection is free: a statement prepared on one may not exist on the next,
+    and a session setting (SET ...) would stay behind on a server connection someone else gets next.
+    So they set nothing per session; session() sets UTC per transaction, and every timestamp is turned
+    into UTC as it's read (_from_moment), whatever time zone psycopg thinks the connection has.
+    """
+    conn.prepare_threshold = None
     set_json_loads(load_json, conn)
+
+
+def prepare(conn: Connection) -> None:
+    """A direct (or session-mode pooled) connection: _configure, plus UTC for the whole session.
+
+    Migrations, the scripts and the check-in job connect this way; never use it through the
+    transaction pooler (see _configure).
+    """
+    _configure(conn)
+    conn.execute("SET TIME ZONE 'UTC'")
+
+
+def _utc_for_this_transaction(conn: Connection) -> None:
+    conn.execute("SELECT set_config('TimeZone', 'UTC', true)")
 
 
 @contextmanager
@@ -186,6 +258,7 @@ def session(url: str | None = None, user_id: UUID | None = None) -> Iterator[Con
         previous = current_user(_shared)
         try:
             with _shared.transaction():
+                _utc_for_this_transaction(_shared)
                 if user_id is not None:
                     set_user(_shared, user_id)
                 yield _shared
@@ -196,6 +269,7 @@ def session(url: str | None = None, user_id: UUID | None = None) -> Iterator[Con
     conn = connect(url)
     try:
         with conn.transaction():
+            _utc_for_this_transaction(conn)
             if user_id is not None:
                 set_user(conn, user_id)
             yield conn
@@ -305,7 +379,7 @@ def check_schema(url: str | None = None) -> None:
     """
     if _shared is not None:
         return  # tests migrate once per run (tests/conftest.py)
-    with psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row) as conn:
+    with psycopg.connect(url or database_url(), autocommit=True, row_factory=dict_row, prepare_threshold=None) as conn:
         status = schema_status(conn)
     _refuse_unknown(status)
     if status.missing:
@@ -1180,6 +1254,7 @@ def users_with_due_check_ins(conn: Connection, moment: datetime, notify_within: 
 def act_as(conn: Connection, user_id: UUID) -> None:
     """As the job, inside a transaction: act for `user_id` under the API's own role and policies until it ends."""
     conn.execute("SET LOCAL ROLE mycal_app")
+    _utc_for_this_transaction(conn)
     set_user(conn, user_id)
 
 

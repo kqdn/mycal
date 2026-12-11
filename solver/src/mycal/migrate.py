@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         ran = store.migrate_database(args.database_url)
-    except store.SchemaMismatch as error:
+    except (store.SchemaMismatch, store.AccessProblem) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(f"Applied {', '.join(ran)}." if ran else f"Already up to date (version {store.SCHEMA_VERSION}).")
