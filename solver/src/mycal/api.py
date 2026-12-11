@@ -51,8 +51,6 @@ timezone only for display.
 from __future__ import annotations
 
 import logging
-import sqlite3
-import threading
 from time import perf_counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -68,6 +66,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from mycal import checkins, projects, store
+from mycal.store import Connection
 from mycal.model import Block, BlockStatus, Constraint, FlexPreset, Item, ItemTemplate, OnMiss, Rule, Series, WorkFrame
 from mycal.presets import every_day_session
 from mycal.problem import floor_slot, is_kept, slot_start
@@ -109,10 +108,6 @@ from mycal.settings import SolverSettings
 # (uvicorn configures its loggers in the worker process, even with reload).
 log = logging.getLogger("uvicorn.error.mycal")
 
-# One request plans or writes at a time. The page prefetches neighbor weeks,
-# and two requests planning the same week at once would both write a plan.
-_lock = threading.Lock()
-
 app = FastAPI(title="mycal")
 
 
@@ -122,13 +117,13 @@ PROPOSAL_DROPPED = "A check-in went unanswered and saved on its own, so the prop
 PROPOSAL_STALE = "Your schedule changed after this was proposed, so it was dropped. Make the change again."
 
 
-def _no_proposal_waiting(conn: sqlite3.Connection) -> None:
+def _no_proposal_waiting(conn: Connection) -> None:
     """409 while a proposal waits: Accept replaces the user tables, so another change would be lost."""
     if store.proposal_waiting(conn):
         raise HTTPException(status_code=409, detail=PROPOSAL_WAITING)
 
 
-def _drop_proposal(conn: sqlite3.Connection, notice: str | None = None) -> None:
+def _drop_proposal(conn: Connection, notice: str | None = None) -> None:
     """Drop the waiting proposal, if any, leaving `notice` for the next week response."""
     if store.proposal_waiting(conn):
         store.drop_proposal(conn)
@@ -136,7 +131,7 @@ def _drop_proposal(conn: sqlite3.Connection, notice: str | None = None) -> None:
 
 
 @contextmanager
-def _viewing(conn: sqlite3.Connection) -> Iterator[None]:
+def _viewing(conn: Connection) -> Iterator[None]:
     """While a proposal waits, undo whatever planning a view does once its response is built.
 
     Saving a plan would move the data version on, and Accept would then refuse the proposal.
@@ -327,24 +322,24 @@ def now() -> datetime:
 
 
 @contextmanager
-def database() -> Iterator[tuple[sqlite3.Connection, SolverSettings]]:
-    """A connection plus the saved settings, one at a time. 404 if nothing was imported yet.
+def database() -> Iterator[tuple[Connection, SolverSettings]]:
+    """A connection plus the saved settings. 404 if nothing was imported yet.
 
-    The request is one transaction: committed when it returns, rolled back if it raises.
+    The request is one transaction (store.session): committed when it
+    returns, rolled back if it raises. It holds the user's lock
+    (store.lock_user) from the start, so one request plans or writes at a
+    time: the page prefetches neighbor weeks, and two requests planning the
+    same week at once would both write a plan.
     """
-    with _lock:
-        conn = store.connect(store.db_path())
-        try:
-            settings = store.load_settings(conn)
-            if settings is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Nothing imported yet. Run uv run mycal-import weeks/<week-start>.toml in solver/.",
-                )
-            yield conn, settings
-            conn.commit()
-        finally:
-            conn.close()  # without a commit, this rolls back
+    with store.session() as conn:
+        store.lock_user(conn)
+        settings = store.load_settings(conn)
+        if settings is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Nothing imported yet. Run uv run mycal-import weeks/<week-start>.toml in solver/.",
+            )
+        yield conn, settings
 
 
 @app.get("/api/weeks/{week_start}")
@@ -367,8 +362,8 @@ def get_week(week_start: date) -> WeekOut:
         return _with_proposal(conn, settings, out, week_start, moment)
 
 
-@app.post("/api/proposal/accept")
-def accept_proposal(week: date) -> WeekOut:
+@app.post("/api/proposal/accept", response_model=WeekOut)
+def accept_proposal(week: date) -> WeekOut | JSONResponse:
     """Save the waiting proposal over the user tables and return the viewed `week`. 404 if none waits.
 
     409 if anything was saved since it was made (an unanswered check-in, another device): the proposal
@@ -381,8 +376,8 @@ def accept_proposal(week: date) -> WeekOut:
         if store.data_version(conn) != proposal.base_version:
             log.info("refused stale proposal %s", proposal.summary)
             _drop_proposal(conn)
-            conn.commit()  # the error rolls the request back, but the drop must stay
-            raise HTTPException(status_code=409, detail=PROPOSAL_STALE)
+            # Returned, not raised: an error would roll the request back, and the drop must stay.
+            return JSONResponse(status_code=409, content={"detail": PROPOSAL_STALE})
         store.restore(conn, proposal.snapshot)
         _drop_proposal(conn)
         log.info("accepted %s", proposal.summary)
@@ -531,7 +526,7 @@ def delete_item(item_id: UUID, week: date, propose: bool = False) -> WeekOut:
         weeks = weeks_of_blocks([b for b in blocks if b.item_id == item_id], settings.timezone)
         history = item_id in _with_history(blocks)
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             _skip_occurrence(target, item_id)
             if history:
                 store.archive_item(target, item_id, moment)
@@ -823,7 +818,7 @@ def extend_block(block_id: UUID, request: ExtendIn, week: date) -> WeekOut:
         else:
             grown = replace(item, estimate_min=(item.estimate_min or 0) + settings.slot_min)
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             store.put_item(target, grown)
             if grown.series_id is not None:
                 store.mark_hand_edited(target, grown.id)  # a series edit leaves this date's change alone
@@ -844,7 +839,7 @@ def extend_block(block_id: UUID, request: ExtendIn, week: date) -> WeekOut:
         return _view(conn, settings, week, moment)
 
 
-def _block_and_item(conn: sqlite3.Connection, block_id: UUID) -> tuple[Block, Item]:
+def _block_and_item(conn: Connection, block_id: UUID) -> tuple[Block, Item]:
     """The stored block and its item, or 404."""
     block = next((b for b in store.list_blocks(conn) if b.id == block_id), None)
     if block is None:
@@ -854,7 +849,7 @@ def _block_and_item(conn: sqlite3.Connection, block_id: UUID) -> tuple[Block, It
     return block, item
 
 
-def _in_the_way(conn: sqlite3.Connection, moved: Block, moment: datetime, fixed_ok: bool = False) -> str | None:
+def _in_the_way(conn: Connection, moved: Block, moment: datetime, fixed_ok: bool = False) -> str | None:
     """The title of a block `moved` would overlap that the planner keeps where it is, if any:
     a fixed event (unless `fixed_ok`), a finished or locked session, or one that already started.
 
@@ -874,7 +869,7 @@ def _in_the_way(conn: sqlite3.Connection, moved: Block, moment: datetime, fixed_
 
 
 def _re_plan_block(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
     item: Item,
     old: Block,
@@ -893,7 +888,7 @@ def _re_plan_block(
 
 
 def _resolve(
-    conn: sqlite3.Connection, settings: SolverSettings, block: Block, item: Item, request: CheckInIn, moment: datetime
+    conn: Connection, settings: SolverSettings, block: Block, item: Item, request: CheckInIn, moment: datetime
 ) -> checkins.Resolution:
     """The answer's result, without saving it. 422 with the sentence if it can't be recorded."""
     chosen = None if request.action is None else OnMiss(request.action)
@@ -905,7 +900,7 @@ def _resolve(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-def _expire_check_ins(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> bool:
+def _expire_check_ins(conn: Connection, settings: SolverSettings, moment: datetime) -> bool:
     """Count check-ins left unanswered too long as No. If their policies can't fit, they wait for a choice instead.
 
     Returns whether any expired.
@@ -923,7 +918,7 @@ def _expire_check_ins(conn: sqlite3.Connection, settings: SolverSettings, moment
 
 
 def _save_check_ins(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
     resolutions: list[checkins.Resolution],
     moment: datetime,
@@ -948,14 +943,14 @@ def _save_check_ins(
     touched = [w for i in answered + catch_ups for w in weeks_touched(i, settings.timezone, moment)]
     last = max([first + (MAX_SPAN_WEEKS - 1) * ONE_WEEK, *touched])
 
-    def unplaced(at: sqlite3.Connection, item: Item) -> int:
+    def unplaced(at: Connection, item: Item) -> int:
         blocks = store.list_blocks(at)
         return remaining_min(effective_item(item, blocks, store.list_work_frames(at), settings, moment), blocks)
 
     before = {i.id: unplaced(conn, i) for i in answered}
     short_before = _shortfalls(conn, settings, moment)
 
-    def all_placed(trial: sqlite3.Connection) -> None:
+    def all_placed(trial: Connection) -> None:
         if accept_shortfall is not None:
             _confirm_shortfalls(trial, settings, moment, short_before, accept_shortfall, {i.id for i in answered})
         if any(unplaced(trial, c) > 0 for c in catch_ups):
@@ -993,12 +988,12 @@ def accept_shortfall(item_id: UUID, week: date) -> WeekOut:
         return _view(conn, settings, week, moment)
 
 
-def _shortfalls(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> list[Shortfall]:
+def _shortfalls(conn: Connection, settings: SolverSettings, moment: datetime) -> list[Shortfall]:
     return shortfalls(store.list_items(conn), store.list_blocks(conn), store.list_work_frames(conn), settings, moment)
 
 
 def _confirm_shortfalls(
-    trial: sqlite3.Connection,
+    trial: Connection,
     settings: SolverSettings,
     moment: datetime,
     before: list[Shortfall],
@@ -1170,7 +1165,7 @@ def repeat_item(item_id: UUID, request: SeriesIn, week: date) -> WeekOut:
             occurrence_date=day,
         )
 
-        def change(trial: sqlite3.Connection) -> None:
+        def change(trial: Connection) -> None:
             store.put_series(trial, series)
             store.put_item(trial, linked)
             if not rebuild:
@@ -1224,7 +1219,7 @@ def update_series(series_id: UUID, request: SeriesIn, week: date) -> WeekOut:
             raise HTTPException(status_code=422, detail=str(error)) from error
         new = replace(new, id=old.id, skipped_dates=skipped)
 
-        def change(trial: sqlite3.Connection) -> None:
+        def change(trial: Connection) -> None:
             started = _started_to_move(trial, settings, series_id, new, moment)
             store.put_series(trial, new)
             for occurrence in _not_started(trial, settings, series_id, moment):
@@ -1274,7 +1269,7 @@ def split_series(series_id: UUID, request: SplitIn, week: date) -> WeekOut:
         else:
             earlier = replace(old, end_date=split - timedelta(days=1), skipped_dates=[d for d in old.skipped_dates if d < split])
 
-        def change(trial: sqlite3.Connection) -> None:
+        def change(trial: Connection) -> None:
             moving = [o for o in _not_started(trial, settings, series_id, moment) if (o.occurrence_date or split) >= split]
             started = [
                 (moved, sessions)
@@ -1335,7 +1330,7 @@ def delete_series(series_id: UUID, week: date, propose: bool = False) -> WeekOut
         gone = {o.id for o in _not_started(conn, settings, series_id, moment)}
         weeks = weeks_of_blocks([b for b in store.list_blocks(conn) if b.item_id in gone], settings.timezone)
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             for item_id in gone:
                 store.delete_item(target, item_id)
             left = [i.occurrence_date for i in store.list_items(target) if i.series_id == series_id and i.occurrence_date]
@@ -1361,7 +1356,7 @@ def delete_series(series_id: UUID, week: date, propose: bool = False) -> WeekOut
 
 
 def _started_to_move(
-    conn: sqlite3.Connection, settings: SolverSettings, series_id: UUID, new: Series, moment: datetime
+    conn: Connection, settings: SolverSettings, series_id: UUID, new: Series, moment: datetime
 ) -> list[tuple[Item, list[UUID]]]:
     """Fixed occurrences that started but aren't answered, which a series change moves too.
 
@@ -1390,14 +1385,14 @@ def _started_to_move(
     return result
 
 
-def _not_started(conn: sqlite3.Connection, settings: SolverSettings, series_id: UUID, moment: datetime) -> list[Item]:
+def _not_started(conn: Connection, settings: SolverSettings, series_id: UUID, moment: datetime) -> list[Item]:
     """The series' occurrences that still lie ahead: none of their sessions started and they have a day left."""
     occurrences = [i for i in store.list_items(conn) if i.series_id == series_id]
     return _not_started_items(occurrences, conn, settings, moment)
 
 
 def _not_started_items(
-    items: list[Item], conn: sqlite3.Connection, settings: SolverSettings, moment: datetime
+    items: list[Item], conn: Connection, settings: SolverSettings, moment: datetime
 ) -> list[Item]:
     """The items (occurrences, or one being made an occurrence) none of whose sessions started, with a day left."""
     today = moment.astimezone(ZoneInfo(settings.timezone)).date()
@@ -1418,7 +1413,7 @@ def _not_started_items(
     ]
 
 
-def _skip_occurrence(conn: sqlite3.Connection, item_id: UUID) -> None:
+def _skip_occurrence(conn: Connection, item_id: UUID) -> None:
     """Before deleting an occurrence, add its date to its series' skipped dates, so the planner doesn't create it again."""
     item = store.get_item(conn, item_id)
     if item is None or item.series_id is None or item.occurrence_date is None:
@@ -1657,7 +1652,7 @@ def add_project(request: ProjectIn, week: date) -> WeekOut:
         subtasks = projects.chained(project, subtasks)
         project = projects.with_order(project, subtasks)
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             store.put_item(target, project)
             for subtask in subtasks:
                 store.put_item(target, subtask)
@@ -1711,7 +1706,7 @@ def update_project(project_id: UUID, request: ProjectEditIn, week: date) -> Week
             shortened += cut
             trimmed += gone
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             store.put_item(target, project)
             for gone in removed:
                 if gone.id in history:
@@ -1743,7 +1738,7 @@ def delete_project(project_id: UUID, week: date, propose: bool = False) -> WeekO
         weeks = weeks_of_blocks([b for b in blocks if b.item_id in subtask_ids], settings.timezone)
         history = bool(subtask_ids & _with_history(blocks))
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             if history:
                 store.archive_item(target, project_id, moment)
             else:
@@ -1776,7 +1771,7 @@ def add_subtask(project_id: UUID, request: NewSubtaskIn, week: date) -> WeekOut:
         except Invalid as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
-        def change(target: sqlite3.Connection) -> None:
+        def change(target: Connection) -> None:
             store.put_item(target, subtask)
             projects.tidy(target, project_id)
 
@@ -1822,7 +1817,7 @@ def _edited_subtasks(
     return result, [s for s in current if s.id not in set(ids)]
 
 
-def _project_or_404(conn: sqlite3.Connection, project_id: UUID) -> Item:
+def _project_or_404(conn: Connection, project_id: UUID) -> Item:
     project = store.get_item(conn, project_id)
     if project is None or project.flex_preset is not FlexPreset.PROJECT or store.is_archived(conn, project_id):
         raise HTTPException(status_code=404, detail=PROJECT_GONE)
@@ -1865,9 +1860,9 @@ def _subtask(request: SubtaskIn, project: Item, settings: SolverSettings, moment
 
 
 def _change_project_and_plan(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
-    change: Callable[[sqlite3.Connection], None],
+    change: Callable[[Connection], None],
     subtasks: list[Item],
     before: list[Item],
     moment: datetime,
@@ -1891,7 +1886,7 @@ def _change_project_and_plan(
         change(conn)
         return
 
-    def all_placed(trial: sqlite3.Connection) -> None:
+    def all_placed(trial: Connection) -> None:
         trial_blocks = store.list_blocks(trial)
         frames = store.list_work_frames(trial)
         if any(remaining_min(effective_item(s, trial_blocks, frames, settings, moment), trial_blocks) > 0 for s in subtasks):
@@ -1903,7 +1898,7 @@ def _change_project_and_plan(
     )
 
 
-def _plan_this_week(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> None:
+def _plan_this_week(conn: Connection, settings: SolverSettings, moment: datetime) -> None:
     """Plan this week (and the deadline weeks it reaches) if it isn't yet, so left-over work is known."""
     try:
         _ensure_planned(conn, settings, local_monday(moment, settings.timezone), moment)
@@ -1911,7 +1906,7 @@ def _plan_this_week(conn: sqlite3.Connection, settings: SolverSettings, moment: 
         log.warning("planning this week for projects: %s", error)
 
 
-def _project_out(conn: sqlite3.Connection, settings: SolverSettings, project: Item, moment: datetime) -> ProjectOut:
+def _project_out(conn: Connection, settings: SolverSettings, project: Item, moment: datetime) -> ProjectOut:
     assert project.deadline is not None
     blocks = store.list_blocks(conn)
     frames = store.list_work_frames(conn)
@@ -2159,7 +2154,7 @@ def add_rule(request: RuleIn, week: date) -> WeekOut:
     with database() as (conn, settings):
         rule = _to_rule(conn, request, settings)
 
-        def change(trial: sqlite3.Connection) -> None:
+        def change(trial: Connection) -> None:
             store.put_constraint(trial, rule)
             _free_covered(trial, [rule], settings)
 
@@ -2179,7 +2174,7 @@ def update_rule(rule_id: UUID, request: RuleIn, week: date) -> WeekOut:
             raise HTTPException(status_code=422, detail=KIND_FIXED)
         rule = replace(_to_rule(conn, request, settings), id=old.id, weight=old.weight)
 
-        def change(trial: sqlite3.Connection) -> None:
+        def change(trial: Connection) -> None:
             store.put_constraint(trial, rule)
             _free_covered(trial, [old, rule], settings)
 
@@ -2196,14 +2191,14 @@ def delete_rule(rule_id: UUID, week: date, propose: bool = False) -> WeekOut:
         if old is None:
             raise HTTPException(status_code=404, detail=RULE_GONE)
 
-        def change(trial: sqlite3.Connection) -> None:
+        def change(trial: Connection) -> None:
             store.delete_constraint(trial, rule_id)
             _free_covered(trial, [old], settings)
 
         return _change_everywhere(conn, settings, change, week, f"rule {old.kind}", propose="Delete a rule" if propose else None)
 
 
-def _to_rule(conn: sqlite3.Connection, request: RuleIn, settings: SolverSettings) -> Constraint:
+def _to_rule(conn: Connection, request: RuleIn, settings: SolverSettings) -> Constraint:
     """The dialog's fields as a Constraint, stored the way week files store it, or a 422 with the dialog's message."""
     if request.kind == "daily_limit":
         if request.every_item is False and (request.item_ids or request.series_ids):
@@ -2242,7 +2237,7 @@ def _to_rule(conn: sqlite3.Connection, request: RuleIn, settings: SolverSettings
     return Constraint(request.kind, params)
 
 
-def _free_covered(conn: sqlite3.Connection, rules: list[Constraint], settings: SolverSettings) -> None:
+def _free_covered(conn: Connection, rules: list[Constraint], settings: SolverSettings) -> None:
     """Drop the planned sessions ahead of the items soft rules cover, so they are placed again under the change.
 
     Stability is the top score tier, so without this a new wish would never
@@ -2328,9 +2323,9 @@ def _rule_out(rule: Constraint, source: str | None, targets: dict[UUID, TargetOu
 
 
 def _change_everywhere(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
-    change: Callable[[sqlite3.Connection], None],
+    change: Callable[[Connection], None],
     week: date,
     log_name: str,
     propose: str | None = None,
@@ -2358,7 +2353,7 @@ def _change_everywhere(
     return _view(conn, settings, week, moment)
 
 
-def _weeks_from_now(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> tuple[date, date]:
+def _weeks_from_now(conn: Connection, settings: SolverSettings, moment: datetime) -> tuple[date, date]:
     """This week through the last week that has a plan or planned blocks, and at least the planning span."""
     first = local_monday(moment, settings.timezone)
     open_from = open_from_moment(moment, settings.slot_min)
@@ -2368,7 +2363,7 @@ def _weeks_from_now(conn: sqlite3.Connection, settings: SolverSettings, moment: 
 
 
 def _put_and_plan(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
     item: Item,
     first: date,
@@ -2394,14 +2389,14 @@ def _put_and_plan(
     """
     before = _shortfalls(conn, settings, moment)
 
-    def all_placed(trial: sqlite3.Connection) -> None:
+    def all_placed(trial: Connection) -> None:
         _confirm_shortfalls(trial, settings, moment, before, accept_shortfall, {item.id})
         trial_blocks = store.list_blocks(trial)
         placed = effective_item(item, trial_blocks, store.list_work_frames(trial), settings, moment)
         if remaining_min(placed, trial_blocks) > 0:
             raise HTTPException(status_code=422, detail=DOES_NOT_FIT)
 
-    def change(trial: sqlite3.Connection) -> None:
+    def change(trial: Connection) -> None:
         store.delete_blocks(trial, drop or [])
         store.put_blocks(trial, put or [])
         store.put_item(trial, item)
@@ -2424,9 +2419,9 @@ def _put_and_plan(
 
 
 def _change_and_plan(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
-    change: Callable[[sqlite3.Connection], None],
+    change: Callable[[Connection], None],
     first: date,
     last: date,
     moment: datetime,
@@ -2434,7 +2429,7 @@ def _change_and_plan(
     log_name: str,
     timed_out: str,
     broke: Callable[[list[str]], str],
-    check: Callable[[sqlite3.Connection], None] | None = None,
+    check: Callable[[Connection], None] | None = None,
     clear_plans: bool = False,
     propose: str | None = None,
     save_if_only: set[UUID] | None = None,
@@ -2461,8 +2456,9 @@ def _change_and_plan(
     `save_if_only_items` also leaves out every block of those items (a fixed
     event's session is placed again with a new id).
 
-    The savepoint holds SQLite's write lock while the solver runs. Fine with
-    one process lock (_lock); Postgres in 11c needs a rethink (see the PRD).
+    The savepoint holds row locks while the solver runs. Only the same
+    user's requests could wait on them, and those already wait for the
+    user's lock (see database()).
     """
     _no_proposal_waiting(conn)
     held: store.StoredProposal | None = None
@@ -2514,7 +2510,7 @@ def _change_and_plan(
     return True
 
 
-def _moved_besides(before: list[Block], trial: sqlite3.Connection, ids: set[UUID], items: set[UUID]) -> bool:
+def _moved_besides(before: list[Block], trial: Connection, ids: set[UUID], items: set[UUID]) -> bool:
     """Whether any block other than `ids` (or a block of `items`) is new, gone, or at other times in `trial`."""
 
     def spans(blocks: list[Block]) -> dict[UUID, tuple[datetime, datetime]]:
@@ -2555,12 +2551,12 @@ def _when(form: ItemIn | ItemFormOut) -> tuple[Any, ...]:
     return (form.preset, week, form.day, form.start_time, form.end_time, weekdays, form.deadline_date, form.deadline_time)
 
 
-def _is_planned(conn: sqlite3.Connection, week_start: date) -> bool:
+def _is_planned(conn: Connection, week_start: date) -> bool:
     """Whether the week has a stored plan. A week stored as "can't be planned" (before Milestone 8) re-plans."""
     return bool(store.plan_status(conn, week_start))
 
 
-def _ensure_planned(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime) -> None:
+def _ensure_planned(conn: Connection, settings: SolverSettings, week_start: date, moment: datetime) -> None:
     """Plan the week (and the weeks its deadline items reach) if it has no stored plan."""
     if _is_planned(conn, week_start):
         return
@@ -2572,7 +2568,7 @@ def _ensure_planned(conn: sqlite3.Connection, settings: SolverSettings, week_sta
     log.info("%s to %s planned in %.2fs", first, last, perf_counter() - began)
 
 
-def _view(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime) -> WeekOut:
+def _view(conn: Connection, settings: SolverSettings, week_start: date, moment: datetime) -> WeekOut:
     """The viewed week after a change that already happened: planned if needed, else (on a timeout) as stored.
 
     While a proposal waits, the planning is undone after the response is built (see _viewing).
@@ -2586,7 +2582,7 @@ def _view(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, 
     return _with_proposal(conn, settings, out, week_start, moment)
 
 
-def _plan_baseline(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, moment: datetime) -> None:
+def _plan_baseline(conn: Connection, settings: SolverSettings, first: date, last: date, moment: datetime) -> None:
     """Plan the span before a change if any of its weeks has no stored plan, so left-over work can be compared."""
     weeks = [first + timedelta(weeks=n) for n in range((last - first).days // 7 + 1)]
     if not all(_is_planned(conn, week) for week in weeks):
@@ -2776,7 +2772,7 @@ def _time_pair(request: ItemIn) -> tuple[time | None, time | None]:
 
 
 def week_out(
-    conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime, with_proposal: bool = True
+    conn: Connection, settings: SolverSettings, week_start: date, moment: datetime, with_proposal: bool = True
 ) -> WeekOut:
     """The week's stored blocks and frames as a response. Estimates are the work items have as of `moment`.
 
@@ -2790,13 +2786,13 @@ def week_out(
     return _with_proposal(conn, settings, out, week_start, moment)
 
 
-def _with_proposal(conn: sqlite3.Connection, settings: SolverSettings, out: WeekOut, week_start: date, moment: datetime) -> WeekOut:
+def _with_proposal(conn: Connection, settings: SolverSettings, out: WeekOut, week_start: date, moment: datetime) -> WeekOut:
     """The week response with the waiting proposal's version of the week and the one-time notice (taken, so it shows once)."""
     notice = store.take_notice(conn)
     return out.model_copy(update={"proposal": _proposal_out(conn, settings, week_start, moment), "notice": notice})
 
 
-def _proposal_out(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime) -> ProposalOut | None:
+def _proposal_out(conn: Connection, settings: SolverSettings, week_start: date, moment: datetime) -> ProposalOut | None:
     """The waiting proposal's version of the week, planning the week in it first if it has no plan there.
 
     Worked out by restoring the proposal's snapshot in a savepoint that is undone afterwards.
@@ -2872,7 +2868,7 @@ def _overlaps(blocks: list[BlockOut]) -> list[tuple[UUID, UUID]]:
     return pairs
 
 
-def _week_out(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, moment: datetime) -> WeekOut:
+def _week_out(conn: Connection, settings: SolverSettings, week_start: date, moment: datetime) -> WeekOut:
     """The week's stored blocks and frames as a response, without the proposal (see week_out)."""
     week = week_horizon(week_start, settings.timezone)
     # Deleted (archived) items' kept sessions show too, as a record of what happened.

@@ -13,12 +13,12 @@ and with preset_params["in_order"] each subtask depends on the one before it.
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
 from mycal import store
+from mycal.store import Connection
 from mycal.model import Block, BlockStatus, FlexPreset, Item, OnMiss
 
 
@@ -70,7 +70,7 @@ def chained(project: Item, subtasks: list[Item], removed: set[UUID] | None = Non
     return result
 
 
-def tidy(conn: sqlite3.Connection, project_id: UUID) -> None:
+def tidy(conn: Connection, project_id: UUID) -> None:
     """Store the project's order and its subtasks' dependencies as its current subtasks call for.
 
     Called after any change to a project or its subtasks (adding, deleting, a new order).

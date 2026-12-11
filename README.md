@@ -41,29 +41,29 @@ The details are in the comments of [`solver/src/mycal/cp_sat.py`](solver/src/myc
 | --- | --- |
 | Solver | Python 3.12, OR-Tools CP-SAT, pytest, managed with uv |
 | API | FastAPI |
-| Storage | SQLite through Python's built-in `sqlite3` |
+| Storage | Postgres 17 through psycopg |
 | Web | React, TypeScript, Vite, Vitest |
 
 ## Run it locally
 
-You need [uv](https://docs.astral.sh/uv/) and Node.js. Install uv on Windows with `winget install --id=astral-sh.uv -e`, or on a Mac with `curl -LsSf https://astral.sh/uv/install.sh | sh`.
+You need [uv](https://docs.astral.sh/uv/), Node.js and Postgres 17. On a Mac: `brew install postgresql@17`, set `port = 5433` in `/opt/homebrew/var/postgresql@17/postgresql.conf`, then `brew services start postgresql@17` and `/opt/homebrew/opt/postgresql@17/bin/createdb -p 5433 mycal_sample` (and `mycal_test` for the tests). Install uv on Windows with `winget install --id=astral-sh.uv -e`, or on a Mac with `curl -LsSf https://astral.sh/uv/install.sh | sh`.
 
-The sample week, [`solver/examples/week.toml`](solver/examples/week.toml), is made-up data for the week of November 16, 2026. It goes into its own database, `solver/data/sample.db` (gitignored).
+The sample week, [`solver/examples/week.toml`](solver/examples/week.toml), is made-up data for the week of November 16, 2026. It goes into its own database, `mycal_sample`.
 
 **Mac (zsh).** In one terminal, from `solver/`:
 
 ```zsh
 uv sync
-uv run mycal-import examples/week.toml --db data/sample.db
-MYCAL_DB=data/sample.db uv run mycal-api
+uv run mycal-import examples/week.toml --database-url postgresql://localhost:5433/mycal_sample
+MYCAL_DATABASE_URL=postgresql://localhost:5433/mycal_sample uv run mycal-api
 ```
 
 **Windows (PowerShell).** In one terminal, from `solver/`:
 
 ```powershell
 uv sync
-uv run mycal-import examples/week.toml --db data/sample.db
-$env:MYCAL_DB = "data/sample.db"; uv run mycal-api
+uv run mycal-import examples/week.toml --database-url postgresql://localhost:5433/mycal_sample
+$env:MYCAL_DATABASE_URL = "postgresql://localhost:5433/mycal_sample"; uv run mycal-api
 ```
 
 Then in a second terminal, from `web/`:

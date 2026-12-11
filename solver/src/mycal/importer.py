@@ -23,7 +23,6 @@ name it keep working. The whole import is one transaction: it all goes in or not
 from __future__ import annotations
 
 import argparse
-import sqlite3
 import sys
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -31,6 +30,7 @@ from pathlib import Path
 from uuid import UUID
 
 from mycal import store
+from mycal.store import Connection
 from mycal.demo import Week, load_week
 from mycal.model import Constraint, Item, Series
 from mycal.recurrence import expand_series
@@ -46,7 +46,7 @@ class Contents:
     kept: list[str]  # titles of series already stored from elsewhere, kept as they are
 
 
-def week_contents(week: Week, conn: sqlite3.Connection, source: str) -> Contents:
+def week_contents(week: Week, conn: Connection, source: str) -> Contents:
     """The file's contents, with its series matched by title against the series already stored.
 
     A title stored from another source (a file or the app) is kept as stored.
@@ -81,35 +81,32 @@ def _renamed(constraint: Constraint, ids: dict[UUID, UUID]) -> Constraint:
     return replace(constraint, params=constraint.params | {"series_ids": series_ids})
 
 
-def import_week(path: Path, db: Path, replace: bool = False) -> str:
-    """Import the week file at `path` into the database at `db` and return a summary line.
+def import_week(path: Path, url: str | None = None, replace: bool = False) -> str:
+    """Import the week file at `path` into the database at `url` (default: store.database_url()) and return a summary line.
 
     The file's name is its source. Raises FileExistsError if that source was
     imported before and `replace` is false.
     """
     week = load_week(path)  # parse fully before touching the database
     source = path.name
-    conn = store.connect(db)
-    try:
+    with store.session(url) as conn:  # the whole import is one transaction
+        store.lock_user(conn)
         if store.has_source(conn, source) and not replace:
             raise FileExistsError(
-                f"{source} was already imported into {db}. "
+                f"{source} was already imported. "
                 f"Use --replace to replace the items, series and constraints that came from it."
             )
         contents = week_contents(week, conn, source)
         replaced, first = store.import_source(
             conn, source, week.settings, week.work_frames, contents.items, contents.constraints, contents.series
         )
-        conn.commit()  # the whole import is one transaction; closing without this drops it
-    finally:
-        conn.close()
     if first:
         frames = f"set the timezone and {len(week.work_frames)} work frames"
     else:
         frames = "kept the timezone and work frames already in the database"
     summary = (
         f"Imported {len(contents.items)} items, {len(contents.series)} series and {len(contents.constraints)} constraints "
-        f"from {source} into {db}, and {frames}."
+        f"from {source}, and {frames}."
     )
     if contents.kept:
         summary += f" Kept the series already stored: {', '.join(contents.kept)}."
@@ -119,11 +116,13 @@ def import_week(path: Path, db: Path, replace: bool = False) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mycal-import", description="Import a TOML week file into the database.")
     parser.add_argument("week", type=Path, help="the week file, for example weeks/2026-11-16.toml")
-    parser.add_argument("--db", type=Path, default=None, help=f"database file (default: ${store.DB_ENV} or data/mycal.db)")
+    parser.add_argument(
+        "--database-url", default=None, help=f"Postgres URL (default: ${store.URL_ENV} or {store.DEFAULT_URL})"
+    )
     parser.add_argument("--replace", action="store_true", help="replace the items, series and constraints from an earlier import of this file")
     args = parser.parse_args(argv)
     try:
-        print(import_week(args.week, args.db or store.db_path(), args.replace))
+        print(import_week(args.week, args.database_url, args.replace))
     except FileExistsError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

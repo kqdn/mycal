@@ -43,7 +43,6 @@ How blocks are passed to solve() for a span:
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -51,6 +50,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from mycal import store
+from mycal.store import Connection
 from mycal.model import Block, BlockStatus, FlexPreset, Item, Window, WorkFrame
 from mycal.presets import compile_constraint, compile_windows, every_day_session
 from mycal.recurrence import expand_series
@@ -90,7 +90,7 @@ def span_horizon(first: date, last: date, timezone: str) -> Horizon:
     return Horizon(start, end)
 
 
-def plan_weeks(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
+def plan_weeks(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
     """Plan every week in [first..last] in spans of at most MAX_SPAN_WEEKS, and store the plans.
 
     Work that doesn't fit is left without blocks (see left_over).
@@ -103,7 +103,7 @@ def plan_weeks(conn: sqlite3.Connection, settings: SolverSettings, first: date, 
         week = span_last + WEEK
 
 
-def create_occurrences(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
+def create_occurrences(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
     """Store the missing occurrences of every series in the weeks [first..last], skipping the past.
 
     An occurrence is created only if it still has a day from today on: its
@@ -145,7 +145,7 @@ class _Attempt:
     kept: list[Block]
 
 
-def _plan_span(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
+def _plan_span(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
     """Plan one span with partial placement, store its blocks and mark its first week planned."""
     attempt = _solve_span(conn, settings, first, last, now)
     kept_ids = {b.id for b in attempt.kept}
@@ -153,7 +153,7 @@ def _plan_span(conn: sqlite3.Connection, settings: SolverSettings, first: date, 
     store.save_plan(conn, [b.id for b in attempt.current], placed, {first: True}, now)
 
 
-def _solve_span(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> _Attempt:
+def _solve_span(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> _Attempt:
     """One solve of the span [first..last], deferring deadline items due after it. Saves nothing."""
     span = span_horizon(first, last, settings.timezone)
     # New blocks only go after now, rounded up to the slot grid.
@@ -193,7 +193,7 @@ def _due_after(item: Item, moment: datetime) -> bool:
 # Which weeks to plan
 
 
-def span_for_view(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, now: datetime) -> tuple[date, date]:
+def span_for_view(conn: Connection, settings: SolverSettings, week_start: date, now: datetime) -> tuple[date, date]:
     """Viewing an unplanned week: it, through the latest deadline week of deadline items that can go in it (capped)."""
     week = week_horizon(week_start, settings.timezone)
     last = week_start
@@ -454,7 +454,7 @@ def due_week(item: Item, timezone: str) -> date | None:
 
 
 def left_over_min(
-    conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime
+    conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime
 ) -> dict[UUID, tuple[Item, int]]:
     """Items due in the weeks [first..last] with work that has no blocks, and how many minutes.
 
@@ -474,7 +474,7 @@ def left_over_min(
     return found
 
 
-def left_over(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, now: datetime) -> dict[UUID, str]:
+def left_over(conn: Connection, settings: SolverSettings, week_start: date, now: datetime) -> dict[UUID, str]:
     """Items shown in this week's Unscheduled list because some of their work didn't fit, with the reason."""
     return {
         item_id: left_over_message(item, minutes, settings.timezone)

@@ -16,7 +16,7 @@ Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and d
 | --- | --- | --- |
 | Solver | Python 3.12, OR-Tools CP-SAT, pytest; FastAPI API | `solver/` |
 | Frontend | React + TypeScript + Vite, installable PWA (PWA install later) | `web/` |
-| Storage | SQLite through Python's built-in `sqlite3` now; Postgres (Supabase) from Milestone 11 step c | `solver/src/mycal/store.py`, data in `solver/data/` |
+| Storage | Postgres 17 through psycopg (local now, Supabase from Milestone 11 step d); numbered SQL migrations in `solver/src/mycal/migrations/` | `solver/src/mycal/store.py` |
 
 Python dependencies are managed with uv. Ask me before adding any new dependency.
 
@@ -28,12 +28,13 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 
 - One-time setup (installs uv). Windows: `winget install --id=astral-sh.uv -e`. Mac: `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - Install dependencies (also downloads Python 3.12 if needed): `uv sync`
-- Run tests: `uv run pytest`
+- Run tests: `uv run pytest`. They need the local Postgres running and a `mycal_test` database on it (each test runs in a transaction that is rolled back; `MYCAL_TEST_DATABASE_URL` points elsewhere)
+- Local Postgres 17 (Homebrew, port 5433, so it stays apart from the Postgres 14 on 5432): `brew services start postgresql@17`. Its tools aren't on PATH: `/opt/homebrew/opt/postgresql@17/bin/psql -p 5433 mycal`. Create a database: `/opt/homebrew/opt/postgresql@17/bin/createdb -p 5433 <name>`
 - Add a dependency (after I approve): `uv add <package>`; dev-only: `uv add --dev <package>`
 - Demo schedule (sample week): `uv run mycal-demo examples/week.toml`
 - Demo schedule (my real week, gitignored): `uv run mycal-demo weeks/<week-start>.toml`
-- Week API on http://127.0.0.1:8000 (serves weeks from the database, reloads on code changes): `uv run mycal-api`. Import a week file first. Another database, in PowerShell: `$env:MYCAL_DB = "<file>"; uv run mycal-api`; on a Mac: `MYCAL_DB=<file> uv run mycal-api`
-- Import a week file into the database (`data/mycal.db`, gitignored; another file: `--db` or `MYCAL_DB`): `uv run mycal-import weeks/<week-start>.toml`. Each new file adds to the database; to import a changed file again, add `--replace`, which replaces only that file's items, series and constraints (things added in the app stay). A series already stored under the same title (from another file or the app) is kept, not added again. Only the first import into an empty database sets the timezone, slot size and work frames; later imports keep the ones already there (edit them in the app)
+- Week API on http://127.0.0.1:8000 (serves weeks from the database, reloads on code changes): `uv run mycal-api`. Import a week file first. The database is `MYCAL_DATABASE_URL`, by default `postgresql://localhost:5433/mycal`. Another database, in PowerShell: `$env:MYCAL_DATABASE_URL = "<url>"; uv run mycal-api`; on a Mac: `MYCAL_DATABASE_URL=<url> uv run mycal-api`
+- Import a week file into the database (another one: `--database-url` or `MYCAL_DATABASE_URL`): `uv run mycal-import weeks/<week-start>.toml`. Each new file adds to the database; to import a changed file again, add `--replace`, which replaces only that file's items, series and constraints (things added in the app stay). A series already stored under the same title (from another file or the app) is kept, not added again. Only the first import into an empty database sets the timezone, slot size and work frames; later imports keep the ones already there (edit them in the app)
 - A week is planned the first time it's viewed and the plan is stored. Importing a file clears every week's plan, so weeks re-plan when next viewed
 - Test push (Milestone 11 step a). VAPID keys, once: `uv run python scripts/send_push.py init --subject mailto:<email>` (keys and subject stay in `data/`, gitignored). Public key for `web/.env.local`: `uv run python scripts/send_push.py public-key`. Send: `uv run python scripts/send_push.py send <subscription.json>` (the JSON the installed app shows after Enable notifications; `-` reads stdin)
 

@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 from mycal import api, store
 from mycal.importer import import_week
 
+pytestmark = pytest.mark.usefixtures("conn")
+
 EXAMPLE = Path(__file__).parent.parent / "examples" / "week.toml"
 WEEK = "2026-11-16"
 BEFORE_THE_WEEK = datetime(2026, 11, 15, 12, tzinfo=UTC)
@@ -20,21 +22,18 @@ LA = ZoneInfo("America/Los_Angeles")
 
 
 @pytest.fixture
-def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = tmp_path / "mycal.db"
-    monkeypatch.setenv(store.DB_ENV, str(path))
+def db(conn: store.Connection, monkeypatch: pytest.MonkeyPatch) -> store.Connection:
     monkeypatch.setattr(api, "now", lambda: BEFORE_THE_WEEK)
-    import_week(EXAMPLE, path)
-    conn = store.connect(path, autocommit=True)
+    import_week(EXAMPLE)
+    conn = store.connect()
     for series in store.list_series(conn):  # keep later weeks empty, as in the API tests
         store.put_series(conn, replace(series, end_date=date(2026, 11, 22)))
-    conn.close()
-    return path
+    return conn
 
 
 @pytest.fixture
-def client(db: Path) -> Iterator[TestClient]:
-    yield TestClient(app=api.app)  # the proposal lives in each test's own database
+def client(db: store.Connection) -> Iterator[TestClient]:
+    yield TestClient(app=api.app)  # the proposal lives in each test's own transaction
 
 
 def at(day: int, hour: int, minute: int = 0) -> str:
@@ -308,13 +307,12 @@ def test_a_session_that_has_not_started_gets_more_time_too(client: TestClient) -
     assert (ends(longer) - ends(b), longer["locked"]) == (timedelta(minutes=15), True)
 
 
-def test_more_time_with_a_bigger_slot_adds_one_slot(client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    conn = store.connect(db, autocommit=True)
+def test_more_time_with_a_bigger_slot_adds_one_slot(client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = store.connect()
     settings = store.load_settings(conn)
     assert settings is not None
     store.save_settings(conn, replace(settings, slot_min=30))
     store.clear_plans(conn)
-    conn.close()
     week = get(client)
     b = next(b for b in week["blocks"] if not b["fixed"] and free_after(week, b))
     running(monkeypatch, b)
@@ -397,10 +395,10 @@ def test_this_and_following_to_another_weekday(client: TestClient) -> None:
     assert office_starts(client, WEEK) == ["Wed 18 08:00", "Fri 20 08:00"]
 
 
-def test_a_hand_edited_date_after_the_split_keeps_its_own_time(client: TestClient, db: Path) -> None:
+def test_a_hand_edited_date_after_the_split_keeps_its_own_time(client: TestClient, db: store.Connection) -> None:
     series = add_office(client)
     client.get("/api/weeks/2026-11-23")  # creates the occurrences of that week
-    items = store.list_items(store.connect(db, autocommit=True))
+    items = store.list_items(store.connect())
     item = next(i for i in items if i.title == "Office hours" and i.occurrence_date == date(2026, 11, 27))
     form = client.get(f"/api/items/{item.id}").json() | {"start_time": "15:00", "end_time": "16:00"}  # Fri Nov 27 only
     assert client.put(f"/api/items/{item.id}", params={"week": WEEK}, json=form).status_code == 200

@@ -18,7 +18,6 @@ an Ask item keeps waiting (missed_action None) until it is answered.
 from __future__ import annotations
 
 import math
-import sqlite3
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from enum import Enum
@@ -26,6 +25,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from mycal import store
+from mycal.store import Connection
 from mycal.model import MISSABLE, Block, BlockStatus, FlexPreset, Item, OnMiss
 from mycal.planner import open_from_moment
 from mycal.problem import floor_slot, slot_start
@@ -79,7 +79,7 @@ def awaits_choice(block: Block) -> bool:
     return block.status in MISSABLE and block.missed_action is None
 
 
-def pending(conn: sqlite3.Connection, moment: datetime) -> list[tuple[Block, Item]]:
+def pending(conn: Connection, moment: datetime) -> list[tuple[Block, Item]]:
     """Blocks to ask about, earliest end first: ended and unanswered, or waiting on an Ask choice."""
     items = {i.id: i for i in store.list_items(conn)}
     found = [
@@ -105,7 +105,7 @@ def policy_for(item: Item, chosen: OnMiss | None = None) -> OnMiss:
 
 
 def resolve(
-    conn: sqlite3.Connection,
+    conn: Connection,
     settings: SolverSettings,
     block: Block,
     item: Item,
@@ -172,7 +172,7 @@ def done_early(block: Block, settings: SolverSettings, moment: datetime) -> Bloc
     )
 
 
-def expire_all(conn: sqlite3.Connection, settings: SolverSettings, moment: datetime) -> list[Resolution]:
+def expire_all(conn: Connection, settings: SolverSettings, moment: datetime) -> list[Resolution]:
     """Check-ins left unanswered past CHECK_IN_GRACE: each counts as No, with its item's policy.
 
     An Ask item's block becomes unanswered with no policy yet, so it keeps waiting.
@@ -196,7 +196,7 @@ def waiting(resolution: Resolution) -> Resolution:
     return Resolution(replace(resolution.block, missed_action=None), None, resolution.drop)
 
 
-def apply(conn: sqlite3.Connection, resolutions: list[Resolution]) -> None:
+def apply(conn: Connection, resolutions: list[Resolution]) -> None:
     """Write answers: delete dropped catch-up items, add new ones, then store the blocks."""
     for resolution in resolutions:
         for item_id in resolution.drop:
@@ -206,7 +206,7 @@ def apply(conn: sqlite3.Connection, resolutions: list[Resolution]) -> None:
     store.put_blocks(conn, [r.block for r in resolutions])
 
 
-def _undo(conn: sqlite3.Connection, block: Block, moment: datetime) -> list[UUID]:
+def _undo(conn: Connection, block: Block, moment: datetime) -> list[UUID]:
     """The catch-up items made for an earlier answer, which a new answer drops. Refused if one has begun."""
     if block.missed_action is not OnMiss.CATCH_UP:
         return []
@@ -217,7 +217,7 @@ def _undo(conn: sqlite3.Connection, block: Block, moment: datetime) -> list[UUID
     return [i.id for i in made]
 
 
-def skip_deleted_catch_up(conn: sqlite3.Connection, item: Item) -> None:
+def skip_deleted_catch_up(conn: Connection, item: Item) -> None:
     """A deleted catch-up item means the missed time is skipped, so its missed block says so.
 
     Nothing in the plan changes: catch-up and skip both leave the missed minutes covered.
@@ -236,7 +236,7 @@ def _length(block: Block) -> int:
 
 
 def catch_up_item(
-    conn: sqlite3.Connection, settings: SolverSettings, block: Block, item: Item, missed_min: int, moment: datetime
+    conn: Connection, settings: SolverSettings, block: Block, item: Item, missed_min: int, moment: datetime
 ) -> Item:
     """A flexible item to make up for a missed part, placed in the normal work frames before its deadline.
 
@@ -260,13 +260,13 @@ def catch_up_item(
 
 
 def catch_up_deadline(
-    conn: sqlite3.Connection, settings: SolverSettings, block: Block, item: Item, moment: datetime
+    conn: Connection, settings: SolverSettings, block: Block, item: Item, moment: datetime
 ) -> datetime:
     return catch_up_due(conn, settings, block, item, moment)[0]
 
 
 def catch_up_due(
-    conn: sqlite3.Connection, settings: SolverSettings, block: Block, item: Item, moment: datetime
+    conn: Connection, settings: SolverSettings, block: Block, item: Item, moment: datetime
 ) -> tuple[datetime, str]:
     """A catch-up's deadline and why, for the page: "<item> is due", "next session" or "a week from now".
 
@@ -289,7 +289,7 @@ def catch_up_due(
     return open_from_moment(max(block.end, moment) + CATCH_UP_FALLBACK, settings.slot_min), "a week from now"
 
 
-def _next_occurrence_start(conn: sqlite3.Connection, settings: SolverSettings, item: Item) -> datetime | None:
+def _next_occurrence_start(conn: Connection, settings: SolverSettings, item: Item) -> datetime | None:
     """When the series' next occurrence after this one begins: an exact item's start, else its day's midnight."""
     if item.series_id is None or item.occurrence_date is None:
         return None

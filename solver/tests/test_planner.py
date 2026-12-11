@@ -1,6 +1,5 @@
 """Planning spans of weeks from the database, below the API."""
 
-import sqlite3
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -18,6 +17,8 @@ from mycal.planner import (
     trim_locked,
 )
 
+pytestmark = pytest.mark.usefixtures("conn")
+
 LA = "America/Los_Angeles"
 W1, W2, W3, W4 = date(2026, 11, 16), date(2026, 11, 23), date(2026, 11, 30), date(2026, 12, 7)
 NOW = datetime(2026, 11, 15, 12, tzinfo=UTC)
@@ -29,7 +30,7 @@ def pacific(month: int, day: int, hour: int) -> datetime:
 
 def test_an_overfull_week_gets_a_partial_plan_and_lists_what_is_left_over() -> None:
     assert MAX_SPAN_WEEKS == 2
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Mornings", [0, 1, 2, 3, 4], time(9), time(10), LA))  # 5h a week
     # Two hours of work in one hour on Tue Nov 24: an hour is left over.
@@ -81,7 +82,7 @@ def test_a_left_over_message_names_one_session_per_day() -> None:
 )
 def test_a_time_range_overrides_the_work_frames(item: Item, start: time, end: time) -> None:
     # Work frames end at 6pm, but the item's own range is used instead of them (PRD decision log, Nov 15).
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     store.put_item(conn, item)
@@ -100,7 +101,7 @@ def test_a_time_range_overrides_the_work_frames(item: Item, start: time, end: ti
 
 def test_a_fixed_event_across_a_span_edge_is_saved_whole() -> None:
     # Sun Nov 22, 11pm to Mon Nov 23, 1am: the span for week 1 ends at Sunday midnight.
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     start, end = pacific(11, 22, 23), pacific(11, 23, 1)
     late = Item("Late shift", FlexPreset.EXACT, preset_params={"start": start, "end": end})
@@ -135,7 +136,7 @@ def test_effective_item_rounds_lengths_to_the_slot_grid(slot: int, estimate: int
 
 
 def test_a_stored_estimate_off_the_grid_keeps_its_value_after_planning() -> None:
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     item = Item("Read", FlexPreset.DAY, preset_params={"day": date(2026, 11, 17)}, estimate_min=20)
@@ -151,9 +152,9 @@ def test_a_stored_estimate_off_the_grid_keeps_its_value_after_planning() -> None
 # Series occurrences (Milestone 6)
 
 
-def series_db() -> tuple[sqlite3.Connection, Series, Series]:
+def series_db() -> tuple[store.Connection, Series, Series]:
     """A Tue/Thu lecture and a Gym "3 times a week" (one occurrence per week, on Monday), both from Nov 2."""
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     lecture = Series(
@@ -175,7 +176,7 @@ def series_db() -> tuple[sqlite3.Connection, Series, Series]:
     return conn, lecture, gym
 
 
-def occurrences(conn: sqlite3.Connection) -> list[tuple[str, date]]:
+def occurrences(conn: store.Connection) -> list[tuple[str, date]]:
     return sorted((i.title, i.occurrence_date) for i in store.list_items(conn) if i.occurrence_date)
 
 
