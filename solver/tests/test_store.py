@@ -99,6 +99,24 @@ def test_deleting_an_item_takes_its_blocks_and_links(conn: store.Connection) -> 
     assert store.get_item(conn, keep.id).depends_on == []
 
 
+def test_listing_items_keeps_each_ones_dependencies_in_order(conn: store.Connection) -> None:
+    first, second, third = item("First"), item("Second"), item("Third")
+    for saved in (first, second, third):
+        store.put_item(conn, saved)
+    both, reversed_ = item("Both", depends_on=[first.id, second.id]), item("Reversed", depends_on=[third.id, first.id])
+    store.put_item(conn, both)
+    store.put_item(conn, reversed_)
+    listed = {i.title: i.depends_on for i in store.list_items(conn)}
+    assert listed == {
+        "First": [],
+        "Second": [],
+        "Third": [],
+        "Both": [first.id, second.id],
+        "Reversed": [third.id, first.id],
+    }
+    assert store.get_item(conn, reversed_.id).depends_on == [third.id, first.id]  # type: ignore[union-attr]
+
+
 def test_two_occurrences_of_a_series_cannot_share_a_date(conn: store.Connection) -> None:
     series_id = uuid4()
     store.put_item(conn, item("Gym", series_id=series_id, occurrence_date=date(2026, 11, 16)))

@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -58,6 +59,46 @@ def get(client: TestClient, week: str = WEEK) -> dict:
     response = client.get(f"/api/weeks/{week}")
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def statements_for(client: TestClient, path: str, monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many SQL statements one GET runs: each is a round trip to the database."""
+    count = 0
+    execute = psycopg.Cursor.execute
+
+    def counting(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal count
+        count += 1
+        return execute(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg.Cursor, "execute", counting)
+        assert client.get(path).status_code == 200
+    return count
+
+
+def test_a_weeks_statements_dont_grow_with_its_items(
+    client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hosted, each statement is a round trip through Supabase's pooler; one per item (loading its
+    # dependencies) made a week of about 190 items run over 1,100 of them (Milestone 11e).
+    paths = (f"/api/weeks/{WEEK}", "/api/check-ins", "/api/projects")
+
+    def warm_up() -> None:  # the first views plan weeks and store the plans; count the views after
+        for path in paths:
+            assert client.get(path).status_code == 200
+
+    warm_up()
+    before = {path: statements_for(client, path, monkeypatch) for path in paths}
+    previous: Item | None = None
+    for n in range(25):
+        later = Item(f"Later {n}", FlexPreset.DAY, preset_params={"day": date(2026, 12, 9)}, depends_on=[previous.id] if previous else [])
+        store.put_item(db, later)
+        previous = later
+    warm_up()
+    after = {path: statements_for(client, path, monkeypatch) for path in paths}
+    assert after == before
+    assert before[f"/api/weeks/{WEEK}"] < 60
 
 
 def plan_again(db: store.Connection, when: datetime, monkeypatch: pytest.MonkeyPatch) -> None:

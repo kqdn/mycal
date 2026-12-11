@@ -660,7 +660,7 @@ def _write_deps(conn: Connection, item: Item) -> None:
 
 def get_item(conn: Connection, item_id: UUID) -> Item | None:
     row = conn.execute("SELECT * FROM items WHERE id = %s AND user_id = app_user()", (str(item_id),)).fetchone()
-    return _item(conn, row) if row else None
+    return _items(conn, [row])[0] if row else None
 
 
 def item_source(conn: Connection, item_id: UUID) -> str | None:
@@ -676,19 +676,19 @@ def list_items(conn: Connection, include_archived: bool = False) -> list[Item]:
     checks in or shows blocks needs them (see list_projects).
     """
     where = " WHERE user_id = app_user() AND flex_preset != 'project'" + ("" if include_archived else " AND NOT archived")
-    return [_item(conn, row) for row in conn.execute(f"SELECT * FROM items{where} ORDER BY seq")]
+    return _items(conn, conn.execute(f"SELECT * FROM items{where} ORDER BY seq").fetchall())
 
 
 def list_projects(conn: Connection) -> list[Item]:
     """Every project that isn't archived, in the order added (Milestone 10)."""
     rows = conn.execute("SELECT * FROM items WHERE user_id = app_user() AND flex_preset = 'project' AND NOT archived ORDER BY seq")
-    return [_item(conn, row) for row in rows]
+    return _items(conn, rows.fetchall())
 
 
 def list_subtasks(conn: Connection, parent_id: UUID) -> list[Item]:
     """An item's subtasks that aren't archived, in the order added."""
     rows = conn.execute("SELECT * FROM items WHERE parent_id = %s AND user_id = app_user() AND NOT archived ORDER BY seq", (str(parent_id),))
-    return [_item(conn, row) for row in rows]
+    return _items(conn, rows.fetchall())
 
 
 def archive_item(conn: Connection, item_id: UUID, moment: datetime) -> list[Block]:
@@ -779,10 +779,21 @@ def hand_edited(conn: Connection, item_id: UUID) -> bool:
     return bool(row and row["hand_edited"])
 
 
-def _item(conn: Connection, row: dict[str, Any]) -> Item:
-    deps = conn.execute(
-        "SELECT depends_on FROM item_deps WHERE item_id = %s AND user_id = app_user() ORDER BY position", (row["id"],)
-    ).fetchall()
+def _items(conn: Connection, rows: list[dict[str, Any]]) -> list[Item]:
+    """Items from their rows, with every row's dependencies loaded in one query, not one per item: each
+    query is a round trip, and through a pooler in another region that's tens of milliseconds each."""
+    if not rows:
+        return []
+    deps: dict[UUID, list[UUID]] = {row["id"]: [] for row in rows}
+    for dep in conn.execute(
+        "SELECT item_id, depends_on FROM item_deps WHERE item_id = ANY(%s) AND user_id = app_user() ORDER BY item_id, position",
+        ([row["id"] for row in rows],),
+    ):
+        deps[dep["item_id"]].append(dep["depends_on"])
+    return [_item(row, deps[row["id"]]) for row in rows]
+
+
+def _item(row: dict[str, Any], depends_on: list[UUID]) -> Item:
     return Item(
         id=row["id"],
         title=row["title"],
@@ -792,7 +803,7 @@ def _item(conn: Connection, row: dict[str, Any]) -> Item:
         estimate_min=row["estimate_min"],
         deadline=_from_moment(row["deadline"]),
         parent_id=row["parent_id"],
-        depends_on=[dep["depends_on"] for dep in deps],
+        depends_on=depends_on,
         max_chunk_min=row["max_chunk_min"],
         one_block_per_day=row["one_block_per_day"],
         keep_length=row["keep_length"],
