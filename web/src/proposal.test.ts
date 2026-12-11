@@ -150,7 +150,7 @@ function prototypeWeek(): { current: Block[]; preview: Block[] } {
 }
 
 const PROPOSAL: Proposal = {
-  summary: 'Add Essay', blocks: [READ], unscheduled: [], left_over: [], overlaps: [], other_weeks: [],
+  summary: 'Add Essay', version: 1, blocks: [READ], unscheduled: [], left_over: [], overlaps: [], other_weeks: [],
 }
 
 describe('changesTitle', () => {

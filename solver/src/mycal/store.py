@@ -50,7 +50,7 @@ import os
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -1114,7 +1114,7 @@ def was_deleted(conn: Connection, user_id: UUID) -> bool:
 def delete_user(conn: Connection) -> None:
     """Delete every row the current user owns and remember the account as deleted."""
     user_id = _required_user(conn)
-    for table in reversed(USER_TABLES + ("state", "proposal", "push_subscriptions")):
+    for table in reversed(USER_TABLES + ("state", "proposal", "push_subscriptions", "check_in_notifications")):
         conn.execute(f"DELETE FROM {table} WHERE user_id = app_user()")
     conn.execute("INSERT INTO deleted_users (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
 
@@ -1154,6 +1154,53 @@ def push_subscriptions(conn: Connection) -> list[PushSubscription]:
         "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = app_user() ORDER BY created_at, endpoint"
     )
     return [PushSubscription(row["endpoint"], row["p256dh"], row["auth"]) for row in rows]
+
+
+# The check-in job (Milestone 11e). It connects as mycal_job (migration 006): the functions marked "as the
+# job" read across users through that role's policies; act_as() switches to mycal_app for one user's work.
+
+JOB_URL_ENV = "MYCAL_JOB_DATABASE_URL"
+
+
+def users_with_due_check_ins(conn: Connection, moment: datetime, notify_within: timedelta, grace: timedelta) -> list[UUID]:
+    """As the job: users with a checkable session still unanswered that ended within `notify_within`
+    (to notify) or `grace` ago or more (to count as unanswered)."""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT b.user_id FROM blocks b JOIN items i ON i.user_id = b.user_id AND i.id = b.item_id
+        WHERE i.checkable AND b.status = 'planned' AND b."end" <= %(now)s
+          AND (b."end" > %(now)s - %(within)s OR b."end" <= %(now)s - %(grace)s)
+        ORDER BY 1
+        """,
+        {"now": moment, "within": notify_within, "grace": grace},
+    )
+    return [row["user_id"] for row in rows]
+
+
+def act_as(conn: Connection, user_id: UUID) -> None:
+    """As the job, inside a transaction: act for `user_id` under the API's own role and policies until it ends."""
+    conn.execute("SET LOCAL ROLE mycal_app")
+    set_user(conn, user_id)
+
+
+def claim_notification(conn: Connection, block_id: UUID) -> bool:
+    """Mark the current user's session as notified. True only for the one transaction that marks it first."""
+    row = conn.execute(
+        "INSERT INTO check_in_notifications (user_id, block_id) VALUES (app_user(), %s)"
+        " ON CONFLICT DO NOTHING RETURNING block_id",
+        (block_id,),
+    ).fetchone()
+    return row is not None
+
+
+def clear_notifications(conn: Connection, before: datetime) -> int:
+    """As the job: forget notification marks older than `before` (their sessions are long past the window)."""
+    return conn.execute("DELETE FROM check_in_notifications WHERE notified_at < %s", (before,)).rowcount
+
+
+def forget_dead_subscription(conn: Connection, endpoint: str) -> bool:
+    """As the job: delete a subscription the push service says is gone (404 or 410), whoever it belongs to."""
+    return conn.execute("DELETE FROM push_subscriptions WHERE endpoint = %s", (endpoint,)).rowcount > 0
 
 
 class ClaimRefused(Exception):

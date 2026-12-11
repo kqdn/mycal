@@ -108,6 +108,7 @@ export interface LeftOver {
 /** The waiting proposal's version of the week (Milestone 8). */
 export interface Proposal {
   summary: string // "Add Essay"
+  version: number // sent back with Accept; it moves on when unanswered check-ins are carried into the proposal
   blocks: Block[]
   unscheduled: Week['unscheduled']
   left_over: LeftOver[]
@@ -188,12 +189,12 @@ export interface ItemFormOut {
   on_miss: OnMiss
 }
 
-/** Why a request failed: not found (404), a question to confirm (409, like "fewer sessions"),
- * or anything else the API refused or could not do. */
+/** Why a request failed: not found (404), a question to confirm (409, like "fewer sessions"), the new plan
+ * moved on since it was shown (409 with code "proposal_updated"), or anything else the API refused or could not do. */
 export class WeekError extends Error {
-  readonly kind: 'missing' | 'confirm' | 'invalid'
+  readonly kind: 'missing' | 'confirm' | 'updated' | 'invalid'
 
-  constructor(kind: 'missing' | 'confirm' | 'invalid', message: string) {
+  constructor(kind: 'missing' | 'confirm' | 'updated' | 'invalid', message: string) {
     super(message)
     this.kind = kind
   }
@@ -245,7 +246,14 @@ export async function fetchWeek(weekStart: DateString): Promise<Week> {
 async function failure(response: Response): Promise<WeekError> {
   const body = await response.json().catch(() => null)
   const detail = typeof body?.detail === 'string' ? body.detail : response.statusText
-  const kind = response.status === 404 ? 'missing' : response.status === 409 ? 'confirm' : 'invalid'
+  const kind =
+    response.status === 404
+      ? 'missing'
+      : response.status === 409
+        ? body?.code === 'proposal_updated'
+          ? 'updated'
+          : 'confirm'
+        : 'invalid'
   return new WeekError(kind, detail || `HTTP ${response.status}`)
 }
 
@@ -468,8 +476,9 @@ export async function previewCheckIn(blockId: string, request: CheckInRequest): 
 }
 
 /** Save the waiting proposal. A 404 means none waits any more (say, a check-in dropped it). */
-export async function acceptProposal(week: DateString): Promise<Week> {
-  return sendForWeek(`/api/proposal/accept?week=${week}`, 'POST')
+/** Accept the new plan as shown (`version`). WeekError 'updated' if it moved on since: show it again first. */
+export async function acceptProposal(week: DateString, version: number): Promise<Week> {
+  return sendForWeek(`/api/proposal/accept?week=${week}&version=${version}`, 'POST')
 }
 
 /** Drop the waiting proposal, changing nothing. */

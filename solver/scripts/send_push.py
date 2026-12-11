@@ -60,6 +60,21 @@ def load_config() -> dict[str, str]:
     return json.loads(CONFIG.read_text())
 
 
+def env() -> None:
+    """Print the key and subject as solver/.env lines for the check-in job (VAPID_PRIVATE_KEY, VAPID_SUBJECT).
+
+    The key is the private key's DER, base64url, which pywebpush takes as a string. Secret: put it in
+    solver/.env (gitignored) or a Fly secret, never in the repo.
+    """
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+
+    config = load_config()
+    vapid = Vapid.from_file(str(PRIVATE_KEY))
+    der = vapid.private_key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+    print(f"VAPID_PRIVATE_KEY={base64.urlsafe_b64encode(der).rstrip(b'=').decode()}")
+    print(f"VAPID_SUBJECT={config['subject']}")
+
+
 def send(source: str, body: str | None) -> None:
     config = load_config()
     subscription = json.loads(sys.stdin.read() if source == "-" else Path(source).read_text())
@@ -93,6 +108,7 @@ def main() -> None:
     init_parser = commands.add_parser("init", help="make and keep a VAPID key pair")
     init_parser.add_argument("--subject", required=True, help="mailto: or https: contact for the push service")
     commands.add_parser("public-key", help="print the public key for VITE_VAPID_PUBLIC_KEY")
+    commands.add_parser("env", help="print VAPID_PRIVATE_KEY and VAPID_SUBJECT for solver/.env (secret)")
     send_parser = commands.add_parser("send", help="send a test push")
     send_parser.add_argument("subscription", help="subscription JSON file from the app, or - for stdin")
     send_parser.add_argument("--body", help="notification text (default: the time it was sent)")
@@ -101,6 +117,8 @@ def main() -> None:
         init(args.subject)
     elif args.command == "public-key":
         print(load_config()["public_key"])
+    elif args.command == "env":
+        env()
     else:
         send(args.subscription, args.body)
 

@@ -408,9 +408,19 @@ export default function App({ account }: { account: Account }) {
     setAnswering(accept ? 'accept' : 'discard')
     setProposalError(null)
     try {
-      showSaved(accept ? await acceptProposal(weekStart) : await discardProposal(weekStart))
+      showSaved(accept ? await acceptProposal(weekStart, proposal?.version ?? 0) : await discardProposal(weekStart))
       return true
     } catch (error) {
+      // The new plan moved on while it was shown (the check-in job counted a session as unanswered and
+      // carried that into it): nothing was saved. Show the updated plan, still waiting, with Back to edit
+      // kept, and say why, so Accept is only ever pressed on the plan on screen.
+      if (accept && error instanceof WeekError && error.kind === 'updated') {
+        setPageProblem({ title: 'The new plan was updated', body: error.message })
+        clearWeekCache()
+        setResult(undefined)
+        setReload((n) => n + 1)
+        return false
+      }
       // Nothing waits any more (say, a check-in saved on its own), or Accept found the schedule changed
       // since the plan was made and dropped it (409): show the week as it is now.
       const stale = accept && error instanceof WeekError && error.kind === 'confirm'

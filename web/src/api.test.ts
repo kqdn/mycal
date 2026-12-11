@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { addItem, clearWeekCache, deleteItem, loadWeek, peekWeek, WeekError, type Week } from './api'
+import { acceptProposal, addItem, clearWeekCache, deleteItem, loadWeek, peekWeek, WeekError, type Week } from './api'
 import { weekAfterDelete } from './itemDetails'
 
 const WEEK: Week = {
@@ -89,6 +89,36 @@ describe('addItem', () => {
   it("passes on the server's message when the item is refused", async () => {
     fetchMock.mockResolvedValueOnce(respond(422, { detail: "It doesn't fit." }))
     await expect(addItem(request)).rejects.toThrow("It doesn't fit.")
+  })
+})
+
+describe('acceptProposal', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    clearWeekCache()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends the version of the plan on screen', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, WEEK))
+    expect(await acceptProposal('2026-11-16', 78)).toEqual(WEEK)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/proposal/accept?week=2026-11-16&version=78')
+    expect(init).toMatchObject({ method: 'POST' })
+  })
+
+  it('tells a plan that moved on apart from one that was dropped', async () => {
+    const updated = 'A check-in went unanswered while you were looking, so the new plan was updated.'
+    fetchMock.mockResolvedValueOnce(respond(409, { detail: updated, code: 'proposal_updated' }))
+    await expect(acceptProposal('2026-11-16', 78)).rejects.toMatchObject({ kind: 'updated', message: updated })
+    fetchMock.mockResolvedValueOnce(respond(409, { detail: 'Your schedule changed after this was proposed.' }))
+    await expect(acceptProposal('2026-11-16', 78)).rejects.toMatchObject({ kind: 'confirm' })
   })
 })
 

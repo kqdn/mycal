@@ -203,15 +203,67 @@ def test_a_proposed_delete_keeps_the_item_until_accepted(client: TestClient, db:
     assert item["title"] not in stored_titles(db)
 
 
-def test_a_check_in_saving_on_its_own_drops_the_proposal(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+SAT_NOON = datetime(2026, 11, 21, 20, tzinfo=UTC)  # the week's checkable sessions went unanswered
+
+
+def unanswered(blocks: list[dict]) -> set[str]:
+    return {b["id"] for b in blocks if b.get("status") == "unanswered"}
+
+
+def test_check_ins_going_unanswered_carry_into_the_proposal(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     get(client)  # plan the week before anything ends
+    before = propose_essay(client)["proposal"]
+    monkeypatch.setattr(api, "now", lambda: SAT_NOON)
+
+    week = get(client)
+
+    proposal = week["proposal"]
+    assert proposal is not None and proposal["summary"] == "Add Essay"
+    assert proposal["version"] != before["version"]
+    assert week["notice"] is None
+    assert unanswered(week["blocks"])  # saved
+    assert unanswered(week["blocks"]) <= unanswered(proposal["blocks"])  # and inside the proposal
+    assert "Essay" in titles(proposal["blocks"])
+
+
+def test_accepting_the_version_shown_before_it_moved_asks_to_look_again(client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    get(client)
+    shown = propose_essay(client)["proposal"]["version"]
+    monkeypatch.setattr(api, "now", lambda: SAT_NOON)
+    current = get(client)["proposal"]["version"]  # what the job does each minute, done by a view here
+
+    old = client.post("/api/proposal/accept", params={"week": WEEK, "version": shown})
+    assert old.status_code == 409
+    assert old.json() == {"detail": api.PROPOSAL_UPDATED, "code": "proposal_updated"}
+    assert "Essay" not in stored_titles(db)
+    assert get(client)["proposal"]["version"] == current  # still waiting, unchanged
+
+    accepted = client.post("/api/proposal/accept", params={"week": WEEK, "version": current})
+    assert accepted.status_code == 200, accepted.text
+    assert "Essay" in stored_titles(db)
+    assert unanswered(accepted.json()["blocks"])  # Accept kept the check-ins that went unanswered
+
+
+def test_if_the_proposal_cant_take_the_check_ins_it_is_dropped_as_before(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    get(client)
     propose_essay(client)
-    monkeypatch.setattr(api, "now", lambda: datetime(2026, 11, 21, 20, tzinfo=UTC))  # Sat noon: sessions went unanswered
+    monkeypatch.setattr(api, "now", lambda: SAT_NOON)
+    saved = api._save_expired
+    calls: list[int] = []
+
+    def saved_rows_only(*args: object) -> None:
+        calls.append(1)
+        if len(calls) > 1:  # the second call is inside the proposal's snapshot
+            raise api.PlannerTimeout("too slow")
+        saved(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(api, "_save_expired", saved_rows_only)
 
     week = get(client)
 
     assert week["proposal"] is None
     assert week["notice"] == api.PROPOSAL_DROPPED
+    assert unanswered(week["blocks"])
     assert get(client)["notice"] is None  # said once
 
 

@@ -126,6 +126,8 @@ async def authenticate(request: Request) -> None:
     by the route, which runs in a worker thread with a copy of this context.
     Fetching the signing keys blocks, so it runs in a thread too.
     """
+    if request.url.path == "/health":
+        return  # public: says only whether the job is ticking
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail=SIGN_IN, headers={"WWW-Authenticate": "Bearer"})
@@ -163,16 +165,67 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     except store.SchemaMismatch as error:
         log.error("%s", error)
         raise
-    yield
+    global _job
+    _job = _start_job()
+    try:
+        yield
+    finally:
+        if _job is not None:
+            _job.stop()
+            _job = None
+
+
+_job: Any = None  # the check-in job's thread (job.Job), when this process runs it
+
+
+def _start_job() -> Any:
+    """Start the check-in job (job.py) on a thread here when $MYCAL_JOB_DATABASE_URL and the VAPID key are set."""
+    import os
+
+    from mycal import job
+
+    url = os.environ.get(store.JOB_URL_ENV)
+    if not url:
+        log.info("the check-in job is off (%s isn't set)", store.JOB_URL_ENV)
+        return None
+    if not job.vapid_configured():
+        log.error("the check-in job is off: set %s and %s", job.VAPID_KEY_ENV, job.VAPID_SUBJECT_ENV)
+        return None
+    running = job.Job(url)
+    running.start()
+    log.info("started the check-in job")
+    return running
 
 
 app = FastAPI(title="mycal", lifespan=lifespan, dependencies=[Depends(authenticate)])
+
+
+class JobHealthOut(BaseModel):
+    running: bool  # this process runs the job's thread
+    leader: bool  # and holds the job lock (another instance may hold it instead)
+    last_tick: datetime | None  # the last tick that finished; old means notifications have stopped
+
+
+class HealthOut(BaseModel):
+    ok: bool
+    job: JobHealthOut
+
+
+@app.get("/health")
+def health() -> HealthOut:
+    """Public, no sign-in: the API is up, and when the check-in job last finished a tick."""
+    running = _job is not None and _job.running
+    return HealthOut(
+        ok=True,
+        job=JobHealthOut(running=running, leader=running and _job.leader, last_tick=_job.last_tick if _job else None),
+    )
 
 
 PROPOSAL_WAITING = "Accept or discard the proposed change first."
 NO_PROPOSAL = "There is no proposed change waiting."
 PROPOSAL_DROPPED = "A check-in went unanswered and saved on its own, so the proposed change was dropped. Make it again."
 PROPOSAL_STALE = "Your schedule changed after this was proposed, so it was dropped. Make the change again."
+PROPOSAL_UPDATED = "A check-in went unanswered while you were looking, so the new plan was updated. Look it over, then accept again."
 
 
 def _no_proposal_waiting(conn: Connection) -> None:
@@ -349,6 +402,7 @@ class ProposalOut(BaseModel):
     """The waiting proposal's version of the viewed week (Milestone 8)."""
 
     summary: str  # "Add Essay"
+    version: int  # sent back with Accept; it moves on when unanswered check-ins are carried into the proposal
     blocks: list[BlockOut]
     unscheduled: list[ItemRef]
     left_over: list[LeftOverOut]  # across every week the change re-planned
@@ -496,7 +550,7 @@ def get_week(week_start: date) -> WeekOut:
     """The week's stored plan, planning it first if it has none. Work that doesn't fit is listed in unscheduled."""
     with database() as (conn, settings):
         moment = now()
-        _expire_check_ins(conn, settings, moment)
+        expire_check_ins(conn, settings, moment)
         with _viewing(conn):
             try:
                 _ensure_planned(conn, settings, week_start, moment)
@@ -505,18 +559,20 @@ def get_week(week_start: date) -> WeekOut:
                 raise HTTPException(status_code=503, detail=VIEW_TIMED_OUT) from error
             # Planning a week for the first time can place blocks that ended long ago (a past lecture).
             # Not while a proposal waits: that plan is undone after this response, so its blocks aren't real yet.
-            if not store.proposal_waiting(conn) and _expire_check_ins(conn, settings, moment):
+            if not store.proposal_waiting(conn) and expire_check_ins(conn, settings, moment):
                 return _view(conn, settings, week_start, moment)
             out = week_out(conn, settings, week_start, moment, with_proposal=False)
         return _with_proposal(conn, settings, out, week_start, moment)
 
 
 @app.post("/api/proposal/accept", response_model=WeekOut)
-def accept_proposal(week: date) -> WeekOut | JSONResponse:
+def accept_proposal(week: date, version: int | None = None) -> WeekOut | JSONResponse:
     """Save the waiting proposal over the user tables and return the viewed `week`. 404 if none waits.
 
-    409 if anything was saved since it was made (an unanswered check-in, another device): the proposal
-    is dropped then, since writing it over the tables would undo that.
+    409 if anything was saved since it was made (another device): the proposal is dropped then,
+    since writing it over the tables would undo that. `version` is the proposal's version the page
+    showed: if the proposal moved on since (unanswered check-ins carried into it, _carry_proposal),
+    409 with code "proposal_updated" and nothing changes, so the page shows the new one first.
     """
     with database() as (conn, settings):
         proposal = store.load_proposal(conn)
@@ -527,6 +583,9 @@ def accept_proposal(week: date) -> WeekOut | JSONResponse:
             _drop_proposal(conn)
             # Returned, not raised: an error would roll the request back, and the drop must stay.
             return JSONResponse(status_code=409, content={"detail": PROPOSAL_STALE})
+        if version is not None and version != proposal.base_version:
+            log.info("asked to accept an older version of %s", proposal.summary)
+            return JSONResponse(status_code=409, content={"detail": PROPOSAL_UPDATED, "code": "proposal_updated"})
         store.restore(conn, proposal.snapshot)
         _drop_proposal(conn)
         log.info("accepted %s", proposal.summary)
@@ -794,7 +853,7 @@ def list_check_ins() -> list[CheckInOut]:
     """Checkable blocks that ended without an answer, and Ask blocks waiting for a choice, earliest first."""
     with database() as (conn, settings):
         moment = now()
-        _expire_check_ins(conn, settings, moment)
+        expire_check_ins(conn, settings, moment)
         return [_check_in_out(block, item) for block, item in checkins.pending(conn, moment)]
 
 
@@ -1049,21 +1108,58 @@ def _resolve(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-def _expire_check_ins(conn: Connection, settings: SolverSettings, moment: datetime) -> bool:
+def expire_check_ins(conn: Connection, settings: SolverSettings, moment: datetime) -> bool:
     """Count check-ins left unanswered too long as No. If their policies can't fit, they wait for a choice instead.
 
-    Returns whether any expired.
+    Viewing a week and the check-in job (job.py) both call it. A waiting proposal survives
+    (Milestone 11e): the same rule is applied inside its snapshot and it moves to the new data
+    version (_carry_proposal). Returns whether any expired.
     """
     resolutions = checkins.expire_all(conn, settings, moment)
     if not resolutions:
         return False
-    _drop_proposal(conn, PROPOSAL_DROPPED)  # this saves to the database, which Accept would overwrite
+    proposal = store.load_proposal(conn)
+    if proposal is not None:
+        store.drop_proposal(conn)  # for now: saving refuses while one waits (_no_proposal_waiting)
+    _save_expired(conn, settings, resolutions, moment)
+    if proposal is not None:
+        _carry_proposal(conn, settings, proposal, moment)
+    log.info("%d check-in(s) went unanswered", len(resolutions))
+    return True
+
+
+def _save_expired(conn: Connection, settings: SolverSettings, resolutions: list[checkins.Resolution], moment: datetime) -> None:
+    """Save unanswered check-ins with their policies and re-plan, or, if that can't fit, as waiting for a choice."""
     try:
         _save_check_ins(conn, settings, resolutions, moment, "unanswered check-ins")
     except HTTPException:
         checkins.apply(conn, [checkins.waiting(r) for r in resolutions])
-    log.info("%d check-in(s) went unanswered", len(resolutions))
-    return True
+
+
+def _carry_proposal(conn: Connection, settings: SolverSettings, proposal: store.StoredProposal, moment: datetime) -> None:
+    """Keep a waiting proposal across check-ins that just went unanswered.
+
+    The 4-hour rule runs inside the proposal's snapshot as well (restored in a savepoint that is
+    undone), and the proposal is stored again with that snapshot, the saved blocks as its "before",
+    and the new data version, so Accept takes it. The page still showing the old version is told to
+    reload (Accept's `version`). If anything goes wrong, it's dropped with the old notice instead.
+    """
+    try:
+        with store.trial(conn):
+            store.restore(conn, proposal.snapshot)
+            inside = checkins.expire_all(conn, settings, moment)
+            if inside:
+                _save_expired(conn, settings, inside, moment)
+            carried = store.snapshot(conn)
+    except (PlannerTimeout, HTTPException) as error:
+        log.warning("dropped the proposal %s: %s", proposal.summary, error)
+        store.set_notice(conn, PROPOSAL_DROPPED)
+        return
+    proposal.snapshot = carried
+    proposal.blocks_before = [(b.id, b.start, b.end) for b in store.list_blocks(conn, include_archived=True)]
+    proposal.base_version = store.data_version(conn)
+    store.save_proposal(conn, proposal)
+    log.info("carried the proposal %s past unanswered check-ins", proposal.summary)
 
 
 def _save_check_ins(
@@ -2972,6 +3068,7 @@ def _proposal_out(conn: Connection, settings: SolverSettings, week_start: date, 
         store.save_proposal(conn, proposal)  # the proposal row only: the data version stays put
     return ProposalOut(
         summary=proposal.summary,
+        version=proposal.base_version,
         blocks=week.blocks,
         unscheduled=week.unscheduled,
         left_over=left,
