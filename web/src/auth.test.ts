@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch, browserTimezone, deleteAccount, onSignedOut, setTokenSource } from './auth'
+import { apiFetch, browserTimezone, deleteAccount, googleSignInOptions, onSignedOut, setTokenSource } from './auth'
+
+describe('googleSignInOptions', () => {
+  it('asks Google for its account picker and comes back to this page', () => {
+    expect(googleSignInOptions({ origin: 'http://192.0.2.1:5173', pathname: '/' })).toEqual({
+      redirectTo: 'http://192.0.2.1:5173/',
+      queryParams: { prompt: 'select_account' },
+    })
+  })
+})
 
 const respond = (status: number, body?: unknown) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })

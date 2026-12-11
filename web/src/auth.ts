@@ -58,12 +58,23 @@ async function detailOf(response: Response): Promise<string | null> {
   return typeof body?.detail === 'string' ? body.detail : null
 }
 
+/**
+ * Options for Google's sign-in. `prompt: select_account` makes Google show its account picker every time, so
+ * signing in after a sign-out can pick another account instead of going straight back as the last one.
+ */
+export function googleSignInOptions(location: { origin: string; pathname: string }) {
+  return {
+    redirectTo: location.origin + location.pathname,
+    queryParams: { prompt: 'select_account' },
+  }
+}
+
 /** Go to Google's sign-in; Supabase brings the browser back here signed in. */
 export async function signInWithGoogle(): Promise<void> {
   if (!supabase) return
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
-    options: { redirectTo: window.location.origin + window.location.pathname },
+    options: googleSignInOptions(window.location),
   })
   if (error) throw error
 }
