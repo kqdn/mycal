@@ -1063,6 +1063,61 @@ def delete_user(conn: Connection) -> None:
     conn.execute("INSERT INTO deleted_users (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
 
 
+class ClaimRefused(Exception):
+    """The placeholder's rows can't be claimed; the message says why and nothing changed."""
+
+
+# The tables whose rows are moved by hand when claiming. item_deps, blocks and shortfall_acks point at
+# items by (user_id, item_id) with ON UPDATE CASCADE, so they follow their items (as subtasks follow
+# their project through parent_id).
+_CLAIM_DIRECTLY = ("state", "settings", "series", "items", "work_frames", "constraints", "planned_weeks")
+
+
+def claim_placeholder(conn: Connection, user_id: UUID) -> dict[str, int]:
+    """Give every row the placeholder owns (rows from before users) to `user_id`, the account's first owner.
+
+    Run as a role that gets past row-level security (the tables' owner on the
+    local Postgres), inside the caller's transaction. The account must have no
+    items yet; whatever its first sign-in set up (default settings, the
+    Weekdays frame, its state) is replaced by the placeholder's own. A waiting
+    proposal is dropped: its snapshot names the old owner. Returns how many
+    rows the account owns afterwards, per table.
+    """
+    if user_id == PLACEHOLDER_USER:
+        raise ClaimRefused("Give the account's own user id, not the placeholder's.")
+    bypasses = conn.execute(
+        "SELECT rolsuper OR rolbypassrls AS bypasses FROM pg_roles WHERE rolname = current_user"
+    ).fetchone()
+    if not bypasses or not bypasses["bypasses"]:
+        raise ClaimRefused("Run it as the tables' owner (MYCAL_ADMIN_DATABASE_URL): row-level security hides other users' rows.")
+    for owner in (user_id, PLACEHOLDER_USER):  # no request for either account writes meanwhile
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(owner),))
+    if conn.execute("SELECT 1 FROM deleted_users WHERE user_id = %s", (user_id,)).fetchone():
+        raise ClaimRefused("That account was deleted.")
+    if not _owns_any(conn, PLACEHOLDER_USER, USER_TABLES):  # its state row alone is nothing to claim
+        raise ClaimRefused("There is nothing to claim: no rows belong to the placeholder.")
+    if conn.execute("SELECT 1 FROM items WHERE user_id = %s LIMIT 1", (user_id,)).fetchone():
+        raise ClaimRefused("That account already has items. Claim into an account that has only signed in.")
+
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")  # links are checked once every row has moved
+    for table in reversed(USER_TABLES + ("state", "proposal")):
+        conn.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
+    conn.execute("DELETE FROM proposal WHERE user_id = %s", (PLACEHOLDER_USER,))
+    for table in _CLAIM_DIRECTLY:
+        conn.execute(f"UPDATE {table} SET user_id = %s WHERE user_id = %s", (user_id, PLACEHOLDER_USER))
+    conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    if _owns_any(conn, PLACEHOLDER_USER, USER_TABLES + ("state", "proposal")):
+        raise RuntimeError("some rows still belong to the placeholder after claiming")
+    return {
+        table: conn.execute(f"SELECT count(*) AS n FROM {table} WHERE user_id = %s", (user_id,)).fetchone()["n"]
+        for table in USER_TABLES + ("state",)
+    }
+
+
+def _owns_any(conn: Connection, user_id: UUID, tables: tuple[str, ...]) -> bool:
+    return any(conn.execute(f"SELECT 1 FROM {table} WHERE user_id = %s LIMIT 1", (user_id,)).fetchone() for table in tables)
+
+
 # JSON with tagged values
 
 
