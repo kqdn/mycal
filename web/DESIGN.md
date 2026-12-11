@@ -348,7 +348,7 @@ Draft by Claude, for Kaden to review. A repeating item is a series: the item's f
 
 ## Settings (Milestone 5 as Frames and rules; renamed Dec 10)
 
-A page where work frames and rules (constraints) are viewed, added, edited and deleted, and, from Milestone 11 step d, the account (see Signing in). Until Milestone 5 frames and rules could only be changed in a week file and re-imported. It adds no libraries.
+A page where work frames and rules (constraints) are viewed, added, edited and deleted, and the account (see Signing in, Account). Until Milestone 5 frames and rules could only be changed in a week file and re-imported. It adds no libraries.
 
 ### Tab and page
 
@@ -356,7 +356,7 @@ A page where work frames and rules (constraints) are viewed, added, edited and d
 - **Top bar:** the "New item" button shows only on the Week page.
 - **Coming back to Week:** the Week page fetches its week again every time it is shown, so it always shows the plan made after the last save here.
 - **Title row:** eyebrow "Your planner", page title "Settings" (Space Grotesk 28px / 600). No week arrows: frames and rules apply to every week.
-- **Groups:** headings split the page into "Frames and rules" (the Work frames and Rules sections below) and, from Milestone 11 step d, "Account" after it. Each heading is Space Grotesk 18px / 600 `--text`, a size up from the 13px section labels under it, with 16px to its first section.
+- **Groups:** headings split the page into "Frames and rules" (the Work frames and Rules sections below) and "Account" after it (see Signing in). Each heading is Space Grotesk 18px / 600 `--text`, a size up from the 13px section labels under it, with 16px to its first section.
 - **Column:** the headings and sections stack in one column, at most 720px wide, left-aligned inside the content area, with a 32px gap between them. Wider rows would put the row text far from its chevron.
 - **Loading:** while the page loads, each section shows its header and a card with one 56px row reading "Loading..." in 13px `--text-muted`. If loading fails, the page attention banner shows "Couldn't load frames and rules" with the server's message.
 
@@ -514,6 +514,31 @@ Shown under their field in 12px `--attention-strong`, with the field's border in
 ### Narrow screens
 
 Under 600px: the content's side padding drops to 16px, the section header stacks (the add button goes under the description, full width), and dialogs follow the Add item dialog's narrow rules. The weekday picker's buttons shrink to fit (the 44px height stays).
+
+## Signing in (Milestone 11d)
+
+Every page needs a signed-in account (Supabase Auth, Google only). `AuthGate.tsx` shows the sign-in screen while signed out and the app once signed in; nothing shows while it reads the saved session (a moment, no network).
+
+### Sign-in screen
+
+- **Card:** centered on the `--bg` page (vertically too), at most 400px wide (full width minus 40px on a phone, inside the safe areas), `--surface`, 1px `--border`, radius `--radius-card`, 24px padding, 12px gaps.
+- **Content, in order:** eyebrow "mycal" over the page title "Sign in" (Space Grotesk 28px / 600, the title block's 2px gap); "Your schedule on every device." (15px `--text-muted`); a notice when there is one (13px / 600 `--text`); then "Continue with Google", a full-width secondary button with 8px more above it. Text only: no Google logo (no icon packs, and the logo has its own usage rules).
+- **Notice:** the sentence the server gave when it refused the page's token ("This account was deleted. Sign in again to start a new one.", "Sign in to see your schedule."), or "Your account and everything in it were deleted." after deleting it here.
+- **Pressing it:** reads "Opening Google..." and is disabled until the browser leaves for Google's page. If Supabase refuses before that, its message shows under the button in 12px `--attention-strong`, and the button comes back.
+- **Not set up:** without `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `web/.env.local` there's no button, only "Sign-in isn't set up: add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to web/.env.local." in 12px `--attention-strong`.
+
+### Account (on Settings)
+
+The second group on Settings, under "Frames and rules", with the same 18px Space Grotesk heading, "Account".
+
+- **Card:** one card (`--surface`, 1px `--border`, radius `--radius-card`, 14px 16px padding, 12px gaps): "Signed in as" and the email (15px, the email 600; a long email wraps), then a "Sign out" secondary button, then a 1px `--divider` with 16px above it and the "Delete account" button under it (secondary, `--attention-strong` text and border), as a dialog's Delete button sits.
+- **Sign out:** reads "Signing out..." while it runs, then the sign-in screen shows. It signs this device out only.
+- **Delete account:** swaps in place for the confirm row, styled like the other delete confirms (see Settings, Deleting): "Delete your account and everything in it?" (13px / 600) over "This can't be undone." (12px `--text-muted`), then "Cancel" (secondary) and "Delete" (secondary, `--attention-strong` text and border). Focus moves to "Cancel". While deleting, "Delete" reads "Deleting..." and every button in the card is disabled. Done: the sign-in screen shows with "Your account and everything in it were deleted."
+- **Refused:** if the server can't delete the login (502), nothing was removed: the confirm row stays and the server's message shows under it in 12px `--attention-strong`.
+
+### Leaving
+
+Every way out (Sign out, deleting the account, the server refusing the token) clears the cached weeks and unmounts the app, which drops every form it held, the dialogs' drafts for Back to edit included (they live only in memory), so nothing typed is left on the device for the next person. The app is keyed by the account, so signing in as someone else starts fresh.
 
 ## Today view (Milestone 10)
 

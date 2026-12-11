@@ -1,6 +1,7 @@
 // Types matching GET /api/weeks/{week_start} in solver/src/mycal/api.py.
-// All times are UTC ISO strings.
+// All times are UTC ISO strings. Every request goes through apiFetch (auth.ts), which adds the sign-in token.
 
+import { apiFetch } from './auth'
 import type { FrameOut, FrameRequest } from './frameForm'
 import type { ItemRequest, OnMiss, Preset } from './itemForm'
 import type { SeriesRequest } from './repeatForm'
@@ -235,7 +236,7 @@ export function clearWeekCache(): void {
 }
 
 export async function fetchWeek(weekStart: DateString): Promise<Week> {
-  const response = await fetch(`/api/weeks/${weekStart}`)
+  const response = await apiFetch(`/api/weeks/${weekStart}`)
   if (response.ok) return response.json()
   throw await failure(response)
 }
@@ -254,7 +255,7 @@ async function failure(response: Response): Promise<WeekError> {
  * the returned week. Throws WeekError with the server's message on a 422.
  */
 export async function addItem(request: ItemRequest): Promise<Week> {
-  const response = await fetch('/api/items', {
+  const response = await apiFetch('/api/items', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, propose: true }),
@@ -279,7 +280,7 @@ function rememberOnly(week: Week): void {
  */
 /** An item as the edit dialog shows it. A 404 (already gone) throws WeekError with kind 'missing'. */
 export async function getItem(itemId: string): Promise<ItemFormOut> {
-  const response = await fetch(`/api/items/${itemId}`)
+  const response = await apiFetch(`/api/items/${itemId}`)
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -290,7 +291,7 @@ export async function getItem(itemId: string): Promise<ItemFormOut> {
  * WeekError with the server's message on a 422, and kind 'missing' on a 404.
  */
 export async function updateItem(itemId: string, request: ItemRequest, week: DateString): Promise<Week> {
-  const response = await fetch(`/api/items/${itemId}?week=${week}`, {
+  const response = await apiFetch(`/api/items/${itemId}?week=${week}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, propose: true }),
@@ -302,7 +303,7 @@ export async function updateItem(itemId: string, request: ItemRequest, week: Dat
 }
 
 export async function deleteItem(itemId: string, week: DateString): Promise<Week> {
-  const response = await fetch(`/api/items/${itemId}?week=${week}&propose=true`, { method: 'DELETE' })
+  const response = await apiFetch(`/api/items/${itemId}?week=${week}&propose=true`, { method: 'DELETE' })
   if (!response.ok) throw await failure(response)
   const returned: Week = await response.json()
   rememberOnly(returned)
@@ -314,7 +315,7 @@ export async function deleteItem(itemId: string, week: DateString): Promise<Week
 
 /** GET /api/frames: every work frame, by first weekday then start time. */
 export async function listFrames(): Promise<FrameOut[]> {
-  const response = await fetch('/api/frames')
+  const response = await apiFetch('/api/frames')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -338,14 +339,14 @@ export async function deleteFrame(frameId: string, week: DateString): Promise<We
 
 /** GET /api/rules: every rule in the dialog's terms. */
 export async function listRules(): Promise<RuleOut[]> {
-  const response = await fetch('/api/rules')
+  const response = await apiFetch('/api/rules')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
 
 /** GET /api/rules/targets: the items and series a rule can name. */
 export async function listTargets(): Promise<TargetOut[]> {
-  const response = await fetch('/api/rules/targets')
+  const response = await apiFetch('/api/rules/targets')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -392,7 +393,7 @@ export async function unlockBlock(blockId: string, week: DateString): Promise<We
 }
 
 async function sendForWeek(url: string, method: 'POST' | 'PUT' | 'DELETE', body?: unknown): Promise<Week> {
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -418,7 +419,7 @@ export async function repeatItem(itemId: string, request: SeriesRequest, week: D
 
 /** A series as the edit dialog shows it. A 404 (already gone) throws WeekError with kind 'missing'. */
 export async function getSeries(seriesId: string): Promise<SeriesFormOut> {
-  const response = await fetch(`/api/series/${seriesId}`)
+  const response = await apiFetch(`/api/series/${seriesId}`)
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -445,7 +446,7 @@ export async function deleteSeries(seriesId: string, week: DateString): Promise<
 
 /** GET /api/check-ins: blocks waiting for an answer, earliest first. Also turns old ones into unanswered. */
 export async function listCheckIns(): Promise<CheckIn[]> {
-  const response = await fetch('/api/check-ins')
+  const response = await apiFetch('/api/check-ins')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -457,7 +458,7 @@ export async function answerCheckIn(blockId: string, request: CheckInRequest, we
 
 /** What an answer would do, without saving it. Throws WeekError with the server's sentence on a 422. */
 export async function previewCheckIn(blockId: string, request: CheckInRequest): Promise<CheckInPreview> {
-  const response = await fetch(`/api/blocks/${blockId}/check-in/preview`, {
+  const response = await apiFetch(`/api/blocks/${blockId}/check-in/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -530,7 +531,7 @@ export interface ProjectRequest {
 }
 
 export async function listProjects(): Promise<ProjectOut[]> {
-  const response = await fetch('/api/projects')
+  const response = await apiFetch('/api/projects')
   if (!response.ok) throw await failure(response)
   return response.json()
 }

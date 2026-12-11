@@ -41,12 +41,13 @@ Run Python commands from `solver/` and web commands from `web/`. Keep this secti
 **Web** (`web/`)
 
 - Install dependencies (needs Node.js): `npm install`
+- Signing in (Milestone 11 step d): every page needs a Supabase sign-in. Put `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `web/.env.local` (see `web/.env.example`), and start the API with `solver/.env` filled in (above), or the page shows "Sign-in isn't set up" or every request gets 401
 - Week page (start the API first): `npm run dev`, then open http://localhost:5173/?week=<week-start>. Without `?week=` it shows this week. Today: http://localhost:5173/?view=today. Projects: http://localhost:5173/?view=projects. Settings (work frames and rules): http://localhost:5173/?view=settings
 - Check the phone layout on an iPhone on the same Wi-Fi: `npm run dev -- --host` (the API stays on 127.0.0.1 behind the Vite proxy), then open `http://<mac-ip>:5173` in Safari. The Mac's address: `ipconfig getifaddr en0`. Add it to the Home Screen to see the safe areas and status bar as the installed app does (push doesn't work there: it isn't HTTPS)
 - Run tests: `npm test`
 - Type-check and build: `npm run build`
 - Lint: `npm run lint`
-- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY`, see `web/.env.example`; log in once with `npx wrangler login`): `npm run build`, then `npx wrangler pages deploy dist --project-name mycal --branch main --commit-dirty=true`. It serves https://mycal-8yr.pages.dev. Always pass `--branch main`: other branches deploy to preview addresses, a different origin, where push subscriptions don't carry over. Never let wrangler set up Workers: it rewrites package.json and vite.config.ts and adds packages
+- Deploy to Cloudflare Pages (needs `web/.env.local` with `VITE_VAPID_PUBLIC_KEY` and the two Supabase settings, see `web/.env.example`; log in once with `npx wrangler login`): `npm run build`, then `npx wrangler pages deploy dist --project-name mycal --branch main --commit-dirty=true`. It serves https://mycal-8yr.pages.dev. Always pass `--branch main`: other branches deploy to preview addresses, a different origin, where push subscriptions don't carry over. Never let wrangler set up Workers: it rewrites package.json and vite.config.ts and adds packages
 - Add a package (after I approve): `npm install <package>`; dev-only: `npm install --save-dev <package>`
 
 ## Rules that must not break

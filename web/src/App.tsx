@@ -20,6 +20,7 @@ import {
   type CheckIn,
   type Week,
 } from './api'
+import type { Account } from './AccountSection'
 import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
 import { newAction, viewFromParam, type BarTab } from './nav'
@@ -83,7 +84,7 @@ function setUrl(url: string): void {
   else window.history.pushState(null, '', url)
 }
 
-export default function App() {
+export default function App({ account }: { account: Account }) {
   const [weekStart, setWeekStart] = useState(weekFromUrl)
   const [view, setView] = useState(viewFromUrl)
   // The page Settings was opened from: its back link names it and the bottom bar lights it (Week when
@@ -611,6 +612,7 @@ export default function App() {
       }}
       resume={pageResume(['frame', 'rule'])}
       onResumed={clearResume}
+      account={account}
     />
   )
   const weekPage = (

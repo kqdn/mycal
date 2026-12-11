@@ -1660,6 +1660,69 @@ kbd {
   gap: 32px;
 }
 
+/* Account (DESIGN.md, Signing in): one card, who is signed in, Sign out, then Delete account under a divider. */
+.account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.account-who {
+  font-size: 15px;
+  color: var(--text);
+  overflow-wrap: anywhere; /* a long email wraps instead of widening the card */
+}
+
+.account-who strong {
+  font-weight: 600;
+}
+
+.account-card .dialog-delete {
+  margin-top: 0;
+}
+
+.account-card .popover-confirm {
+  align-self: stretch;
+}
+
+/* The sign-in screen (DESIGN.md, Signing in): one centered card on the page background. */
+.sign-in {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: calc(24px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    calc(24px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+
+.sign-in-card {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.sign-in-line {
+  font-size: 15px;
+  color: var(--text-muted);
+}
+
+.sign-in-notice {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sign-in-button {
+  width: 100%;
+  margin-top: 8px;
+}
+
 /* "Frames and rules" and "Account": a group over sections, so a size up from the 13px section labels. */
 .settings-heading {
   font-family: var(--font-display);
