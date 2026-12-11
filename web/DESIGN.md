@@ -37,7 +37,7 @@ Use Inter for everything and Space Grotesk only for page titles. Load both in `i
 
 ## Page layout
 
-- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Today", "Week", "Projects" and "Frames and rules" (see Today view, Projects and Frames and rules), with the "New item" primary button on the right on the Week page and "New project" on the Projects page.
+- **Top bar:** 64px tall, `--surface` background, 1px `--border` bottom border, 32px side padding. Tabs on the left are 64px tall with a 3px bottom border. The active tab has an `--accent` border and text. Inactive tabs have a transparent border and `--text-muted` text. The tabs are "Today", "Week", "Projects" and "Settings" (see Today view, Projects and Settings), with the "New item" primary button on the right on the Week page and "New project" on the Projects page.
 - **Content:** max-width 1280px, centered, 24px top and bottom padding, 32px side padding, 16px gap between sections.
 - **Title row:** the eyebrow and page title stacked on the left (2px gap). On the right, the previous and next week buttons (icon buttons, see Controls) with 4px between them. The two sides are aligned to their bottom edge.
 
@@ -275,7 +275,7 @@ When a checkable session ends, the page asks how it went. Push notifications wai
 
 A change doesn't save right away. The server works it out and holds it as a proposal, and the Week page shows it until it is accepted or discarded. One proposal waits at a time.
 
-- **What proposes:** adding, editing and deleting items and repeating items, making an item repeat, and frame and rule changes. A check-in proposes only when it moves work (Reschedule or Catch up, and always when the catch-up item was changed). Yes and Skip save right away, since nothing else in the plan changes. A frame or rule change made on Frames and rules switches to the Week tab, which shows the proposal.
+- **What proposes:** adding, editing and deleting items and repeating items, making an item repeat, and frame and rule changes. A check-in proposes only when it moves work (Reschedule or Catch up, and always when the catch-up item was changed). Yes and Skip save right away, since nothing else in the plan changes. A frame or rule change made on Settings switches to the Week tab, which shows the proposal.
 Laid out after prototype v4 (Week and arrangements, compare toggle), with one proposal instead of its option stepper.
 
 - **Title row:** the eyebrow reads "Previewing: Add Essay" (the change's summary) on the new plan and "Your current plan" on the current one. On the right, before the week arrows and wrapping under the title on a narrow screen, with 10px gaps:
@@ -294,7 +294,7 @@ Laid out after prototype v4 (Week and arrangements, compare toggle), with one pr
 - **Not taken from the prototype:** the option stepper ("Option 2 of 4": one proposal at a time), the fixed 8am to 9pm grid (the grid stays 24 hours and scrolls), the lock icon (locked blocks come with Milestone 9), and the shadow ring.
 - **Scroll:** when a proposal comes, the grid scrolls to the earliest block it changes in the week, minus 30 minutes, on any day (not the week's earliest block, which may be unrelated night work). Flipping between the plans keeps the scroll, so the change stays in view in both. Saving or accepting keeps it too; only another week, or a new proposal, scrolls again.
 - **While it waits:** New item, a click on an empty slot, E and Delete, the popover's Edit, Delete item and Check in, and the check-ins banner's Check in buttons are disabled. The popover says "Accept or Discard the proposed change first." The server refuses other changes too.
-- **Back to edit:** when the new plan came from a dialog (New or Edit item, a repeating item, a check-in and its catch-up item, a project, a frame or a rule), the plan is dropped and that dialog reopens as it was when saved, on its own page (Projects, or Frames and rules). Save plans it again; Cancel or Esc in the dialog throws the change away, since the plan is already gone. A new plan from a drag, the popover's Delete, a dialog's Delete button or the Today page, or one still waiting after a page reload (the form is kept only in memory), gets Discard instead.
+- **Back to edit:** when the new plan came from a dialog (New or Edit item, a repeating item, a check-in and its catch-up item, a project, a frame or a rule), the plan is dropped and that dialog reopens as it was when saved, on its own page (Projects, or Settings). Save plans it again; Cancel or Esc in the dialog throws the change away, since the plan is already gone. A new plan from a drag, the popover's Delete, a dialog's Delete button or the Today page, or one still waiting after a page reload (the form is kept only in memory), gets Discard instead.
 - **Accept or Discard:** the card and controls go and the grid shows the plan that was kept, saved or not. If nothing waits any more (a check-in saved on its own meanwhile), the week just reloads.
 - **Dropped:** a check-in left unanswered saves on its own, and that drops the waiting proposal. The next week shows a dismissable banner, "Proposed change dropped", with the server's sentence.
 
@@ -346,17 +346,18 @@ Draft by Claude, for Kaden to review. A repeating item is a series: the item's f
   - **All** opens the dialog as "Edit repeating item", with the Repeats field (no Never) and the series' fields. Saving rebuilds every date that hasn't started, except ones edited on their own. A fixed event's date from today on that started but isn't checked in moves too, when its new time still ends after now (Milestone 9). Other past dates stay as they were. A start date that has passed can stay; only a changed start has to lie ahead.
 - **Delete:** for an occurrence, "Delete item" asks "Delete which?" with "This skips only Fri, Nov 27. All stops it repeating: dates that haven't started go, and past ones stay." The buttons are "Cancel", "This" and "All", the last two styled like Delete (`--attention-strong`). The one pressed reads "Deleting..." and all three are disabled while it runs. Everything else (errors, closing while it runs, a 404) works as for deleting an item.
 
-## Frames and rules (Milestone 5)
+## Settings (Milestone 5 as Frames and rules; renamed Dec 10)
 
-A second page, reached from a second top-bar tab, where work frames and rules (constraints) are viewed, added, edited and deleted. Until now they could only be changed in a week file and re-imported. It adds no tokens and no libraries.
+A page where work frames and rules (constraints) are viewed, added, edited and deleted, and, from Milestone 11 step d, the account (see Signing in). Until Milestone 5 frames and rules could only be changed in a week file and re-imported. It adds no libraries.
 
 ### Tab and page
 
-- **Tab:** "Frames and rules", right of "Week", styled like it (see Page layout). The page is chosen by a `view=rules` URL param next to `week=`, so the browser's back button works and going back to Week returns to the same week. No router library: `App` reads the param and renders one page or the other.
+- **Tab:** "Settings", the last top-bar tab, styled like the others (see Page layout). The page is chosen by a `view=settings` URL param next to `week=`, so the browser's back button works and going back to Week returns to the same week. `view=rules`, its address before the rename, still opens it, so old links keep working. No router library: `App` reads the param and renders one page or the other. On a phone it's reached from the gear on each page's title row (see Phone layout).
 - **Top bar:** the "New item" button shows only on the Week page.
 - **Coming back to Week:** the Week page fetches its week again every time it is shown, so it always shows the plan made after the last save here.
-- **Title row:** eyebrow "Your planner", page title "Frames and rules" (Space Grotesk 28px / 600). No week arrows: frames and rules apply to every week.
-- **Column:** the two sections stack in one column, at most 720px wide, left-aligned inside the content area, with a 32px gap between them. Wider rows would put the row text far from its chevron.
+- **Title row:** eyebrow "Your planner", page title "Settings" (Space Grotesk 28px / 600). No week arrows: frames and rules apply to every week.
+- **Groups:** headings split the page into "Frames and rules" (the Work frames and Rules sections below) and, from Milestone 11 step d, "Account" after it. Each heading is Space Grotesk 18px / 600 `--text`, a size up from the 13px section labels under it, with 16px to its first section.
+- **Column:** the headings and sections stack in one column, at most 720px wide, left-aligned inside the content area, with a 32px gap between them. Wider rows would put the row text far from its chevron.
 - **Loading:** while the page loads, each section shows its header and a card with one 56px row reading "Loading..." in 13px `--text-muted`. If loading fails, the page attention banner shows "Couldn't load frames and rules" with the server's message.
 
 ### Section header
@@ -561,17 +562,17 @@ The prototype's phone screens (Today, Check-in, Project), for the installed app 
 - **Safe areas:** the viewport has `viewport-fit=cover`. Content pads by `env(safe-area-inset-*)`, so nothing sits under the notch, the status bar or the home indicator. The status bar style is `default` (dark text on a light bar). `black-translucent` would put white text on the off-white page. `theme-color` is the page background. Whether the installed iOS app uses it, and whether a seam shows between the status bar and the page, is checked on the iPhone.
 - **Content:** 20px side padding (or the safe area, if wider), 32px plus the top safe area above, and room below for the tab bar. The top is 32px, not 20px, because iOS blurs a band under the status bar in the installed app, and a title inside it looks out of focus.
 - **Taps:** Safari's grey tap box is off (`-webkit-tap-highlight-color: transparent` in `tokens.css`). On touch screens, a pressed button or link dims to 70% opacity instead (not a block being dragged).
-- **Pages side by side** (Dec 10, `Pager.tsx`): Today, Week and Projects sit in one horizontal strip, one screen wide each and all rendered, like pages laid out in a row. The strip is a native horizontal scroller that snaps to each page (`scroll-snap-type: x mandatory`, `scroll-snap-stop: always` so a hard flick can't skip Week, no scroll bar). The screen shows one page; the strip scrolls to show another. Each page scrolls up and down on its own, keeping its place. Pages off screen are `inert` (no focus, taps or screen reader). Frames and rules isn't in the strip: it shows on its own, over nothing. Today and Projects load again each time they're shown (they stay mounted now), showing what they had until the fresh data comes in. Desktop shows one page at a time, as before.
+- **Pages side by side** (Dec 10, `Pager.tsx`): Today, Week and Projects sit in one horizontal strip, one screen wide each and all rendered, like pages laid out in a row. The strip is a native horizontal scroller that snaps to each page (`scroll-snap-type: x mandatory`, `scroll-snap-stop: always` so a hard flick can't skip Week, no scroll bar). The screen shows one page; the strip scrolls to show another. Each page scrolls up and down on its own, keeping its place. Pages off screen are `inert` (no focus, taps or screen reader). Settings isn't in the strip: it shows on its own, over nothing. Today and Projects load again each time they're shown (they stay mounted now), showing what they had until the fresh data comes in. Desktop shows one page at a time, as before.
 - **Swiping:** a sideways swipe scrolls the strip: leftward to the next page, rightward to the one before, no wrapping. The tab bar stays put.
   - **iOS runs it**, like scrolling up and down, so it keeps up with a 120Hz screen. (A swipe driven by touch events in JavaScript ran at about 60fps on the iPhone, since Safari delivers those at about 60Hz.) No app code runs during the swipe. iOS decides where it lands: the nearest page when let go slowly, the next one on a flick, with its own bounce past the first and last page. A touch locks to one direction, so scrolling a page up and down never moves the strip.
   - **The page shown follows at once:** as soon as the strip is past halfway to a page, that page is the one shown, so the tab bar and the address change mid-swipe, not once the strip comes to rest (which read as delayed). Swiping back before letting go switches them back.
   - **Tabs** scroll the strip to their page with the browser's smooth scroll (at once with Reduce Motion on); the pages passed on the way aren't shown. Opening the app on a page starts there with no scroll.
   - **No history on a phone:** a page change or a week arrow replaces the address instead of adding a history entry. With history to go back to, iOS turns a swipe from the screen's left edge into Back, with its own page animation on top of the strip. Desktop keeps history for Back and Forward.
   - **Not swiping:** the strip stops scrolling sideways while a dialog or popover is open (they sit inside a page, so a sideways swipe on the check-in screen would scroll the strip instead of going back) and while a block is being long-press dragged on Week.
-- **Top bar:** hidden. **Bottom tab bar** instead, fixed to the bottom: `--surface`, a 1px `--border` top edge, four equal items at least 56px tall, padded by the bottom safe area. Each item is a 24px icon (drawn inline in `src/icons.tsx`, 1.8px strokes in `currentColor`) over a 12px / 500 label: Today, Week, Projects, New. The lit item is `--accent` and 600. Frames and rules lights Week. New is a 22px `--accent` circle with a white plus, labeled in `--text`.
-  - **New:** New project on Projects, New item on Week. On Today and Frames and rules it switches to Week and opens New item there, since the dialog needs the loaded week and the new plan shows there anyway. Disabled, with the same tooltip, while a new plan waits.
+- **Top bar:** hidden. **Bottom tab bar** instead, fixed to the bottom: `--surface`, a 1px `--border` top edge, four equal items at least 56px tall, padded by the bottom safe area. Each item is a 24px icon (drawn inline in `src/icons.tsx`, 1.8px strokes in `currentColor`) over a 12px / 500 label: Today, Week, Projects, New. The lit item is `--accent` and 600. Settings lights the page it was opened from. New is a 22px `--accent` circle with a white plus, labeled in `--text`.
+  - **New:** New project on Projects, New item on Week. On Today and Settings it switches to Week and opens New item there, since the dialog needs the loaded week and the new plan shows there anyway. Disabled, with the same tooltip, while a new plan waits.
   - **While a dialog is open** the bar is hidden, so it never sits on a dialog or floats above the keyboard.
-- **Frames and rules:** no tab. A 44px icon button with a sliders icon ("Frames and rules") sits before the week arrows in the Week page's title row. The page's eyebrow becomes a "‹ Week" back link (as the Projects page's "All projects").
+- **Settings:** no tab. A 44px icon button with a gear (24px, six teeth on a ring around a 3px-radius hub, 2px strokes, drawn inline in `src/icons.tsx` like the bar's icons, in `--text-muted` like the bar's unlit icons, labelled "Settings") sits at the right of the title row on every page: before the week arrows on Week, and alone at the right on Today, Projects and a single project's page, so Settings is one tap away from anywhere. The title row doesn't wrap on a phone, so a long project title wraps instead of pushing the gear onto its own line. The Settings page's eyebrow becomes a back link naming the page it was opened from, "‹ Today", "‹ Week" or "‹ Projects" (as the check-in screen's back link does), which returns there; "‹ Week" when it was opened from its address.
 - **Week:** all 7 days fit the screen (Kaden's choice, Dec 10), so there is no sideways scrolling and the hour column never leaves view. On a 390px phone a day column is about 46px.
   - **Page:** 12px side padding, so the grid gets the room.
   - **Grid:** no minimum width, a 34px hour column (labels 10px, 4px from its edge), and a 56px day header row (weekday 11px, date in a 26px circle at 14px). The grid's scroller fills the screen down to the legend above the tab bar (at least 360px).
@@ -597,7 +598,7 @@ Draft by Claude, for Kaden to review. Single keys, no combinations to learn. **T
 
 | Key | Does | Where |
 | --- | --- | --- |
-| 1 / 2 / 3 / 4 | Today tab / Week tab / Projects tab / Frames and rules tab | Anywhere |
+| 1 / 2 / 3 / 4 | Today tab / Week tab / Projects tab / Settings tab | Anywhere |
 | N | New item (New project on the Projects page) | Week page, Projects page |
 | ← or K / → or J | Previous / next week | Week page |
 | T | This week | Week page |
@@ -606,7 +607,7 @@ Draft by Claude, for Kaden to review. Single keys, no combinations to learn. **T
 | Esc | Back to edit, or Discard when no dialog made the new plan, like that button | Week page, while a proposal waits, with no popover or dialog open (Esc closes those first) |
 | E | Edit; for an occurrence, opens the This / All choice | A block under the mouse or with focus, or the item details popover |
 | Delete, Backspace or D | Delete; opens the confirm step, never deletes outright | A block under the mouse or with focus, or the item details popover |
-| F / R | New frame / New rule | Frames and rules page |
+| F / R | New frame / New rule | Settings page |
 | ? | The list of shortcuts | Anywhere |
 
 - **When they work:** never while typing in a field (text, date, time, select) or while a dialog is open, so typing "n" in a title is just text. A key held with Cmd, Ctrl or Alt is always left to the browser (Cmd+T, Cmd+R). With the item popover open, only E, Delete and ? count, so the week doesn't move out from under it. A block having focus doesn't stop them, since blocks are buttons.
@@ -630,7 +631,7 @@ Every length and clock time is picked, not typed (`TimePicker.tsx`, helpers in `
 
 - **Primary button:** `--accent` background, `--accent-contrast` text, no border, radius `--radius-control`, min-height `--tap`, 0 18px padding, 15px / 600.
 - **Secondary button:** `--surface` background, 1px `--border`, `--text`, otherwise the same as primary.
-- **Icon button** (week arrows): 44 x 44px, `--surface`, 1px `--border`, radius `--radius-control`, with an 18px chevron icon (stroke `--text`, stroke-width 2, round caps and joins).
+- **Icon button** (week arrows, the gear, the new-plan bar's stepper): 44 x 44px, `--surface`, 1px `--border`, radius `--radius-control`, `color: var(--text)` (the gear: `--text-muted`), with an 18px chevron icon (stroke `--text`, stroke-width 2, round caps and joins) or a 24px phone icon. Every button holding a `currentColor` icon sets its color, the project dialog's 32px row buttons included: left unset, iOS Safari draws the icon in its system blue.
 - **Segmented choice** (toggles like "Current plan / Option 2", weekday pickers): selected is `--accent` background with white text. Unselected is `--surface` with a 1px `--border`. Radius `--radius-control`, height 44px, 13 to 14px / 600.
 - **Text input** (Milestone 3): 48px tall, `--surface`, 1px `--border`, radius `--radius-input`, 0 14px padding, 16px text. Its label sits above it with a 6px gap, at 13px / 600.
 - **Dropdown list option:** at least 44px tall, 15px text, 1px `--divider` between options. The selected option has an `--accent-tint` background, 600 weight and an `--accent` check on the right.

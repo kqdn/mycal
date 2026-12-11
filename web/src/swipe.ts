@@ -5,7 +5,7 @@
 import type { View } from './shortcuts'
 import { matchesMedia } from './usePhone'
 
-/** The pages a swipe moves between, in order. Frames and rules isn't one of them. */
+/** The pages a swipe moves between, in order. Settings isn't one of them. */
 export const SWIPE_ORDER = ['today', 'week', 'projects'] as const satisfies readonly View[]
 export type PagerView = (typeof SWIPE_ORDER)[number]
 

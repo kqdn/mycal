@@ -4,6 +4,7 @@ import { CheckInBanner } from './CheckInBanner'
 import { CheckInDialog } from './CheckInDialog'
 import { canCheckIn, targetFromBlock, type CheckInTarget } from './checkIn'
 import { PlacedByYou } from './icons'
+import { SettingsButton } from './SettingsButton'
 import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, todayIn, type RowState } from './today'
 import { mondayOf, time12, today, toLocal, type DateString } from './time'
 
@@ -22,12 +23,14 @@ export function TodayPage({
   active = true,
   onSaved,
   onShowWeek,
+  onSettings,
 }: {
   checkIns: CheckIn[]
   reload: number // bumped when the server changed something on its own, so the week loads again
   active?: boolean // shown (the phone's pager keeps it mounted off screen); coming back loads the week again
   onSaved: () => void // a change was saved: check-ins may have changed
   onShowWeek: () => void
+  onSettings: () => void // the phone layout's gear
 }) {
   const weekStart = mondayOf(today())
   const [loaded, setLoaded] = useState<Loaded>()
@@ -94,6 +97,7 @@ export function TodayPage({
           <span className="eyebrow">Today</span>
           <h1 className="page-title">{dayTitle(date)}</h1>
         </div>
+        <SettingsButton onClick={onSettings} />
       </div>
 
       <div className="today-column">

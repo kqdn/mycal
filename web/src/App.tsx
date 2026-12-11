@@ -22,8 +22,8 @@ import {
 } from './api'
 import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
-import { SlidersIcon } from './icons'
-import { newAction } from './nav'
+import { newAction, viewFromParam, type BarTab } from './nav'
+import { SettingsButton } from './SettingsButton'
 import { isPagerView } from './swipe'
 import { Pager } from './Pager'
 import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
@@ -53,7 +53,9 @@ import { WeekGrid, type Compare } from './WeekGrid'
 type Problem = { title: string; body: string }
 type Result = { status: 'error'; problem: Problem } | { status: 'ready'; week: Week }
 type State = { status: 'loading' } | Result
-type View = 'today' | 'week' | 'projects' | 'rules'
+type View = 'today' | 'week' | 'projects' | 'settings'
+
+const PAGE_NAMES: Record<BarTab, string> = { today: 'Today', week: 'Week', projects: 'Projects' }
 
 /** The week in the URL (?week=2026-11-16), or this week's Monday. */
 function weekFromUrl(): DateString {
@@ -61,10 +63,9 @@ function weekFromUrl(): DateString {
   return param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? mondayOf(param) : mondayOf(today())
 }
 
-/** The page in the URL: ?view=today, projects or rules, anything else the week. */
+/** The page in the URL (see viewFromParam). */
 function viewFromUrl(): View {
-  const param = new URLSearchParams(window.location.search).get('view')
-  return param === 'today' || param === 'projects' || param === 'rules' ? param : 'week'
+  return viewFromParam(new URLSearchParams(window.location.search).get('view'))
 }
 
 function urlFor(view: View, weekStart: DateString): string {
@@ -84,6 +85,9 @@ function setUrl(url: string): void {
 export default function App() {
   const [weekStart, setWeekStart] = useState(weekFromUrl)
   const [view, setView] = useState(viewFromUrl)
+  // The page Settings was opened from: its back link names it and the bottom bar lights it (Week when
+  // Settings is opened from the address or the desktop tab).
+  const [settingsFrom, setSettingsFrom] = useState<BarTab>('week')
   const phone = usePhone()
   // Each result remembers which week it is for; a newer week shows as loading.
   const [result, setResult] = useState<{ for: DateString } & Result>()
@@ -218,12 +222,12 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  // Frames and rules reach every week, so the Week page fetches its week again
+  // Frames and rules (on Settings) reach every week, so the Week page fetches its week again
   // each time it is shown after that page. Today saves into this week only, so
   // coming back from it reloads the viewed week without dropping what's in memory.
   const lastView = useRef(view)
   useEffect(() => {
-    if (view === 'week' && lastView.current === 'rules') {
+    if (view === 'week' && lastView.current === 'settings') {
       clearWeekCache()
       setResult(undefined)
       setReload((n) => n + 1)
@@ -446,7 +450,7 @@ export default function App() {
   }
 
   // Keyboard shortcuts for the whole app (web/DESIGN.md, "Keyboard shortcuts"). The item
-  // popover and the Frames and rules page handle their own keys.
+  // popover and the Settings page handle their own keys.
   useShortcuts(view, (action) => {
     switch (action.type) {
       case 'tab':
@@ -521,6 +525,7 @@ export default function App() {
 
   function show(next: View) {
     if (next === view) return
+    if (next === 'settings' && isPagerView(view)) setSettingsFrom(view)
     setOpen(null)
     setUrl(urlFor(next, weekStart))
     setView(next)
@@ -573,6 +578,7 @@ export default function App() {
       }}
       resume={pageResume(['project'])}
       onResumed={clearResume}
+      onSettings={() => show('settings')}
     />
   )
   const todayPage = (
@@ -588,6 +594,7 @@ export default function App() {
         refreshCheckIns()
       }}
       onShowWeek={() => show('week')}
+      onSettings={() => show('settings')}
     />
   )
   const weekPage = (
@@ -601,15 +608,7 @@ export default function App() {
         </div>
         {controls && <CompareControls {...controls} />}
         <div className="week-nav">
-          <button
-            type="button"
-            className="icon-button phone-only"
-            onClick={() => show('rules')}
-            aria-label="Frames and rules"
-            title="Frames and rules"
-          >
-            <SlidersIcon />
-          </button>
+          <SettingsButton onClick={() => show('settings')} />
           <button type="button" className="icon-button" onClick={() => go(-7)} aria-label="Previous week">
             <Chevron direction="left" />
           </button>
@@ -718,7 +717,7 @@ export default function App() {
         {tab('today', 'Today')}
         {tab('week', 'Week')}
         {tab('projects', 'Projects')}
-        {tab('rules', 'Frames and rules')}
+        {tab('settings', 'Settings')}
         <div className="top-bar-actions">
           <button
             type="button"
@@ -769,6 +768,7 @@ export default function App() {
         )}
         <BottomBar
           view={view}
+          settingsFrom={settingsFrom}
           hrefFor={(name) => urlFor(name, weekStart)}
           onShow={show}
           onNew={newFromBar}
@@ -778,10 +778,11 @@ export default function App() {
       <PushSpike />
       <ShortcutsHelp />
 
-      {view === 'rules' && (
+      {view === 'settings' && (
         <RulesPage
           week={weekStart}
-          onBack={() => show('week')}
+          backLabel={PAGE_NAMES[settingsFrom]}
+          onBack={() => show(settingsFrom)}
           onChanged={(from) => {
             // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
             setDraft(from)

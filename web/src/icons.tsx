@@ -78,12 +78,16 @@ export function PlacedByYou() {
   )
 }
 
-export function SlidersIcon() {
+/** A gear: six teeth on a ring, around a hub. Opens Settings from each page's title row. */
+export function GearIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" {...stroke} strokeWidth={2} />
-      <circle cx="16" cy="7" r="2" {...stroke} strokeWidth={2} />
-      <circle cx="10" cy="17" r="2" {...stroke} strokeWidth={2} />
+    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M9.20 4.72 L9.54 2.82 A9.5 9.5 0 0 1 14.46 2.82 L14.80 4.72 A7.8 7.8 0 0 1 16.91 5.94 L18.72 5.28 A9.5 9.5 0 0 1 21.18 9.54 L19.70 10.78 A7.8 7.8 0 0 1 19.70 13.22 L21.18 14.46 A9.5 9.5 0 0 1 18.72 18.72 L16.91 18.06 A7.8 7.8 0 0 1 14.80 19.28 L14.46 21.18 A9.5 9.5 0 0 1 9.54 21.18 L9.20 19.28 A7.8 7.8 0 0 1 7.09 18.06 L5.28 18.72 A9.5 9.5 0 0 1 2.82 14.46 L4.30 13.22 A7.8 7.8 0 0 1 4.30 10.78 L2.82 9.54 A9.5 9.5 0 0 1 5.28 5.28 L7.09 5.94 A7.8 7.8 0 0 1 9.20 4.72Z"
+        {...stroke}
+        strokeWidth={2}
+      />
+      <circle cx="12" cy="12" r="3" {...stroke} strokeWidth={2} />
     </svg>
   )
 }

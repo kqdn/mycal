@@ -10,7 +10,7 @@ describe('Back to edit', () => {
     const drafts: [Draft, string][] = [
       [{ kind: 'newItem', form: item }, 'week'],
       [{ kind: 'project', form: emptyProjectForm('2026-11-17') }, 'projects'],
-      [{ kind: 'frame', form: emptyFrameForm() }, 'rules'],
+      [{ kind: 'frame', form: emptyFrameForm() }, 'settings'],
     ]
     for (const [draft, view] of drafts) expect(draftView(draft)).toBe(view)
   })

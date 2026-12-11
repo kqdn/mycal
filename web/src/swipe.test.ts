@@ -17,9 +17,9 @@ describe('pageAt', () => {
 })
 
 describe('isPagerView', () => {
-  it('leaves Frames and rules out of the pager', () => {
+  it('leaves Settings out of the pager', () => {
     expect(isPagerView('today')).toBe(true)
     expect(isPagerView('projects')).toBe(true)
-    expect(isPagerView('rules')).toBe(false)
+    expect(isPagerView('settings')).toBe(false)
   })
 })

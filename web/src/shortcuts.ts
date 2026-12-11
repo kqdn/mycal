@@ -25,8 +25,8 @@ export interface KeyPress {
   target: EventTarget | null
 }
 
-/** The app's pages, in tab order: 1 Today, 2 Week, 3 Projects, 4 Frames and rules. */
-export type View = 'today' | 'week' | 'projects' | 'rules'
+/** The app's pages, in tab order: 1 Today, 2 Week, 3 Projects, 4 Settings. */
+export type View = 'today' | 'week' | 'projects' | 'settings'
 
 export interface Where {
   view: View
@@ -41,7 +41,7 @@ export const SHORTCUTS: { keys: string[]; label: string; where: string }[] = [
   { keys: ['1'], label: 'Today', where: 'Anywhere' },
   { keys: ['2'], label: 'Week', where: 'Anywhere' },
   { keys: ['3'], label: 'Projects', where: 'Anywhere' },
-  { keys: ['4'], label: 'Frames and rules', where: 'Anywhere' },
+  { keys: ['4'], label: 'Settings', where: 'Anywhere' },
   { keys: ['N'], label: 'New item (New project on Projects)', where: 'Week, Projects' },
   { keys: ['←', 'K'], label: 'Previous week', where: 'Week' },
   { keys: ['→', 'J'], label: 'Next week', where: 'Week' },
@@ -51,8 +51,8 @@ export const SHORTCUTS: { keys: string[]; label: string; where: string }[] = [
   { keys: ['Esc'], label: 'Back to edit (or Discard the new plan)', where: 'Week, while a change waits' },
   { keys: ['E'], label: 'Edit the item', where: 'Pointing at a block, or its details' },
   { keys: ['Delete', 'D'], label: 'Delete the item (asks first)', where: 'Pointing at a block, or its details' },
-  { keys: ['F'], label: 'New frame', where: 'Frames and rules' },
-  { keys: ['R'], label: 'New rule', where: 'Frames and rules' },
+  { keys: ['F'], label: 'New frame', where: 'Settings' },
+  { keys: ['R'], label: 'New rule', where: 'Settings' },
   { keys: ['?'], label: 'These shortcuts', where: 'Anywhere' },
 ]
 
@@ -94,7 +94,7 @@ export function shortcutFor(press: KeyPress, where: Where): Action | null {
   if (key === '1') return { type: 'tab', view: 'today' }
   if (key === '2') return { type: 'tab', view: 'week' }
   if (key === '3') return { type: 'tab', view: 'projects' }
-  if (key === '4') return { type: 'tab', view: 'rules' }
+  if (key === '4') return { type: 'tab', view: 'settings' }
 
   if (where.view === 'week') {
     if (key === 'n') return { type: 'newItem' }
@@ -105,7 +105,7 @@ export function shortcutFor(press: KeyPress, where: Where): Action | null {
     if (key === 'a') return { type: 'acceptPlan' } // and only while the new plan shows, like the Accept button
   } else if (where.view === 'projects') {
     if (key === 'n') return { type: 'newProject' }
-  } else if (where.view === 'rules') {
+  } else if (where.view === 'settings') {
     if (key === 'f') return { type: 'newFrame' }
     if (key === 'r') return { type: 'newRule' }
   }

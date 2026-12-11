@@ -99,7 +99,13 @@ a.tab {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
+  color: var(--text); /* icons stroke in currentColor; unset, iOS Safari draws them in its system blue */
   cursor: pointer;
+}
+
+/* The gear (Settings) is grey like the bottom bar's icons; the week arrows and steppers stay --text. */
+.icon-button.settings-button {
+  color: var(--text-muted);
 }
 
 .loading {
@@ -1645,13 +1651,22 @@ kbd {
 }
 
 
-/* Frames and rules (DESIGN.md, Frames and rules) */
+/* Settings (DESIGN.md, Settings) */
 
 .rules-column {
   max-width: 720px;
   display: flex;
   flex-direction: column;
   gap: 32px;
+}
+
+/* "Frames and rules" and "Account": a group over sections, so a size up from the 13px section labels. */
+.settings-heading {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: -16px; /* 16px to its first section, inside the column's 32px gaps */
 }
 
 .section-header {
@@ -2295,6 +2310,7 @@ button.project-card:hover {
   border: none;
   border-radius: var(--radius-control);
   background: none;
+  color: var(--text); /* as .icon-button: unset, iOS Safari draws currentColor icons blue */
   cursor: pointer;
 }
 
@@ -2318,7 +2334,7 @@ button.project-card:hover {
   display: none;
 }
 
-/* Desktop never shows the phone layout's extra pieces (the sliders button, the rules page's back link). */
+/* Desktop never shows the phone layout's extra pieces (the gear buttons, the Settings page's back link). */
 @media (min-width: 641px) {
   .phone-only {
     display: none;
@@ -2354,6 +2370,21 @@ button.project-card:hover {
 
   .push-spike {
     margin: calc(24px + env(safe-area-inset-top)) 20px 0;
+  }
+
+  /* The gear stays at the right of the title row: a long title (a project's) wraps instead of pushing it
+     onto a line of its own. Week's plan controls, the one other thing that could crowd it, live in the dock. */
+  .title-row {
+    flex-wrap: nowrap;
+  }
+
+  .title-block {
+    min-width: 0;
+  }
+
+  .title-row > .icon-button,
+  .week-nav {
+    flex-shrink: 0;
   }
 
   /* Two time pickers side by side don't fit a phone's width ("0 min" gets cut), so they stack. */

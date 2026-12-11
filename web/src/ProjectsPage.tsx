@@ -14,6 +14,7 @@ import {
 } from './projectForm'
 import { estimateLabel, type DateString } from './time'
 import { PlacedByYou } from './icons'
+import { SettingsButton } from './SettingsButton'
 import { usePhone } from './usePhone'
 
 type Loaded = { status: 'loading' } | { status: 'ready'; projects: ProjectOut[] } | { status: 'error'; message: string }
@@ -36,6 +37,7 @@ export function ProjectsPage({
   onSaved,
   resume,
   onResumed,
+  onSettings,
 }: {
   week: DateString // the week a change returns, where its new plan shows
   timezone: string
@@ -47,6 +49,7 @@ export function ProjectsPage({
   onSaved: (week: Week, draft: Draft | null) => void // with the form for Back to edit (null after a delete)
   resume?: Draft | null // Back to edit: open this project's dialog as it was
   onResumed?: () => void
+  onSettings: () => void // the phone layout's gear
 }) {
   const phone = usePhone()
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' })
@@ -109,6 +112,7 @@ export function ProjectsPage({
             Edit project
           </button>
         )}
+        <SettingsButton onClick={onSettings} />
       </div>
 
       <div className="today-column">

@@ -11,7 +11,8 @@ import { useShortcuts } from './useShortcuts'
 
 interface Props {
   week: DateString // the week last viewed; changes return it and the Week tab shows it
-  onBack: () => void // the phone layout's "Week" back link
+  backLabel: string // the page Settings was opened from, which the phone layout's back link names
+  onBack: () => void // that back link
   // A change was made as a proposal: show it on the Week tab, with the form for Back to edit (null after a delete).
   onChanged: (draft: Draft | null) => void
   resume?: Draft | null // Back to edit: open this frame or rule dialog as it was
@@ -21,8 +22,8 @@ interface Props {
 type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; rows: T[] }
 type Focus = { section: 'frame' | 'rule'; ids: Set<string>; edited?: string; deleted: boolean }
 
-/** The Frames and rules page (web/DESIGN.md, "Frames and rules"). */
-export function RulesPage({ week, onBack, onChanged, resume, onResumed }: Props) {
+/** The Settings page (web/DESIGN.md, "Settings"): Frames and rules, then Account. */
+export function RulesPage({ week, backLabel, onBack, onChanged, resume, onResumed }: Props) {
   const [frames, setFrames] = useState<Load<FrameOut>>({ status: 'loading' })
   const [rules, setRules] = useState<Load<RuleOut>>({ status: 'loading' })
   const [reload, setReload] = useState(0)
@@ -91,7 +92,7 @@ export function RulesPage({ week, onBack, onChanged, resume, onResumed }: Props)
   const loadError = frames.status === 'error' ? frames.message : rules.status === 'error' ? rules.message : null
 
   // F and R add a frame or a rule, like the sections' add buttons.
-  useShortcuts('rules', (action) => {
+  useShortcuts('settings', (action) => {
     if (action.type === 'newFrame' && frames.status === 'ready') {
       setFrameDialog({})
       return true
@@ -108,12 +109,12 @@ export function RulesPage({ week, onBack, onChanged, resume, onResumed }: Props)
       <div className="title-row">
         <div className="title-block">
           <span className="eyebrow desktop-only">Your planner</span>
-          {/* Phones reach this page from the Week page's sliders button, so they get a way back. */}
+          {/* Phones reach this page from a page's gear button, so they get a way back to it. */}
           <button type="button" className="back-link phone-only" onClick={onBack}>
             <BackIcon />
-            Week
+            {backLabel}
           </button>
-          <h1 className="page-title">Frames and rules</h1>
+          <h1 className="page-title">Settings</h1>
         </div>
       </div>
 
@@ -127,6 +128,7 @@ export function RulesPage({ week, onBack, onChanged, resume, onResumed }: Props)
       )}
 
       <div className="rules-column">
+        <h2 className="settings-heading">Frames and rules</h2>
         <section aria-labelledby="frames-label">
           <SectionHeader
             id="frames-label"
@@ -241,9 +243,9 @@ function SectionHeader({ id, label, description, addId, addLabel, disabled, onAd
   return (
     <div className="section-header">
       <div className="section-text">
-        <h2 id={id} className="section-label">
+        <h3 id={id} className="section-label">
           {label}
-        </h2>
+        </h3>
         <p className="section-description">{description}</p>
       </div>
       <button id={addId} type="button" className="secondary-button add-button" disabled={disabled} onClick={onAdd}>

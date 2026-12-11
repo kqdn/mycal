@@ -9,18 +9,20 @@ import type { View } from './shortcuts'
  */
 export function BottomBar({
   view,
+  settingsFrom,
   hrefFor,
   onShow,
   onNew,
   newBlocked,
 }: {
   view: View
+  settingsFrom: BarTab // the page Settings was opened from, lit while it shows
   hrefFor: (view: BarTab) => string
   onShow: (view: BarTab) => void
   onNew: () => void
   newBlocked: string | null // why New can't be used right now (a new plan waits), or null
 }) {
-  const lit = barTab(view)
+  const lit = barTab(view, settingsFrom)
   const tab = (name: BarTab, label: string, icon: ReactNode) => (
     <a
       className={lit === name ? 'bottom-tab active' : 'bottom-tab'}

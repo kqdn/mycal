@@ -81,7 +81,7 @@ The planner only places new work after the current time, so once that week is in
 uv run mycal-demo examples/week.toml
 ```
 
-On the page, work frames and rules are edited on the Frames and rules tab. `mycal-demo` reads them from the week file instead: edit `examples/week.toml` (its comments explain each field) and run it again to try your own.
+On the page, work frames and rules are edited on the Settings tab (the gear on a phone). `mycal-demo` reads them from the week file instead: edit `examples/week.toml` (its comments explain each field) and run it again to try your own.
 
 ## Tests
 

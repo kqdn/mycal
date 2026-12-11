@@ -34,8 +34,8 @@ export type Draft =
   | { kind: 'rule'; editing?: RuleOut; form: RuleForm }
 
 /** The page a draft's dialog lives on. */
-export function draftView(draft: Draft): 'week' | 'projects' | 'rules' {
+export function draftView(draft: Draft): 'week' | 'projects' | 'settings' {
   if (draft.kind === 'project') return 'projects'
-  if (draft.kind === 'frame' || draft.kind === 'rule') return 'rules'
+  if (draft.kind === 'frame' || draft.kind === 'rule') return 'settings'
   return 'week'
 }
