@@ -16,6 +16,9 @@ Its `sub` is the user id. The keys are cached. A token naming a key id the
 cache doesn't have makes it fetch the keys again (after a key rotation), but
 at most once every REFETCH_SECONDS, so made-up key ids can't make it fetch on
 every request.
+
+It also deletes a user's Supabase login when they delete their account
+(delete_login), with the service role key, which stays on the server.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -99,6 +103,43 @@ class Verifier:
             if entry.get("kid") and entry.get("alg", ALGORITHMS[0]) in ALGORITHMS:
                 keys[entry["kid"]] = jwt.PyJWK(entry).key
         self._keys = keys
+
+
+SERVICE_ROLE_KEY_ENV = "SUPABASE_SERVICE_ROLE_KEY"
+
+Send = Callable[[urllib.request.Request], None]
+
+
+class AdminError(Exception):
+    """Supabase's admin API couldn't do what was asked; the message says why (for logs)."""
+
+
+def send_request(request: urllib.request.Request) -> None:
+    with urllib.request.urlopen(request, timeout=10):  # noqa: S310 (a fixed https URL from settings)
+        pass
+
+
+def delete_login(user: UUID, send: Send = send_request) -> None:
+    """Delete the user's Supabase login (DELETE /auth/v1/admin/users/<id>) with the service role key.
+
+    A login that is already gone (404) counts as deleted. Raises AdminError
+    if the server isn't set up for it or Supabase refuses.
+    """
+    url, key = os.environ.get(SUPABASE_URL_ENV), os.environ.get(SERVICE_ROLE_KEY_ENV)
+    if not url or not key:
+        raise AdminError(f"Set {SUPABASE_URL_ENV} and {SERVICE_ROLE_KEY_ENV} (solver/.env) to delete accounts")
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}/auth/v1/admin/users/{user}",
+        method="DELETE",
+        headers={"apikey": key, "Authorization": f"Bearer {key}"},  # as supabase-js sends it
+    )
+    try:
+        send(request)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise AdminError(f"Supabase answered {error.code} deleting a login") from error
+    except OSError as error:
+        raise AdminError(f"couldn't reach Supabase: {error}") from error
 
 
 def load_env_file(path: Path = Path(".env")) -> None:

@@ -7,6 +7,9 @@ import hashlib
 import hmac
 import json
 import time
+import urllib.error
+import urllib.request
+from email.message import Message
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,7 +17,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from mycal.auth import REFETCH_SECONDS, TokenError, Verifier
+from mycal.auth import REFETCH_SECONDS, AdminError, TokenError, Verifier, delete_login
 
 PROJECT = "https://example-project.supabase.co"
 ISSUER = f"{PROJECT}/auth/v1"
@@ -158,3 +161,53 @@ def test_a_garbled_token_is_refused(verifier: Verifier) -> None:
 
 def test_the_user_id_is_a_uuid(keys: Keys, verifier: Verifier) -> None:
     assert isinstance(verifier.user_id(keys.token()), UUID)
+
+
+# Deleting a login
+
+
+@pytest.fixture
+def admin_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPABASE_URL", PROJECT + "/")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "secret-key")
+
+
+@pytest.mark.usefixtures("admin_env")
+def test_deleting_a_login_calls_the_admin_api_with_the_service_key() -> None:
+    sent: list[urllib.request.Request] = []
+    user = uuid4()
+    delete_login(user, send=sent.append)
+    [request] = sent
+    assert request.get_method() == "DELETE"
+    assert request.full_url == f"{ISSUER}/admin/users/{user}"
+    assert request.get_header("Apikey") == "secret-key"
+    assert request.get_header("Authorization") == "Bearer secret-key"
+
+
+def _answer(code: int) -> Any:
+    def send(request: urllib.request.Request) -> None:
+        raise urllib.error.HTTPError(request.full_url, code, "", Message(), None)
+
+    return send
+
+
+@pytest.mark.usefixtures("admin_env")
+def test_a_login_already_gone_counts_as_deleted() -> None:
+    delete_login(uuid4(), send=_answer(404))
+
+
+@pytest.mark.usefixtures("admin_env")
+def test_a_refused_or_unreachable_delete_is_an_admin_error() -> None:
+    def unreachable(request: urllib.request.Request) -> None:
+        raise urllib.error.URLError("no route to host")
+
+    for send in (_answer(401), _answer(500), unreachable):
+        with pytest.raises(AdminError):
+            delete_login(uuid4(), send=send)
+
+
+def test_deleting_a_login_needs_the_service_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPABASE_URL", PROJECT)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    with pytest.raises(AdminError):
+        delete_login(uuid4(), send=lambda request: None)

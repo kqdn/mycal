@@ -64,7 +64,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from mycal import auth, checkins, projects, store
@@ -396,6 +396,34 @@ def database() -> Iterator[tuple[Connection, SolverSettings]]:
             settings = store.load_settings(conn)
             assert settings is not None
         yield conn, settings
+
+
+LOGIN_NOT_DELETED = "Your account couldn't be deleted right now. Nothing was removed; try again later."
+
+
+def delete_login(user: UUID) -> None:
+    """Delete the user's Supabase login. Tests replace it, so they never call Supabase."""
+    auth.delete_login(user)
+
+
+@app.delete("/api/account", status_code=204)
+def delete_account() -> Response:
+    """Delete everything the signed-in user owns, then their Supabase login.
+
+    The login is deleted inside the request's transaction, last: if Supabase
+    refuses, the rows are rolled back (502) and the account still works. The
+    user goes in deleted_users, so a token issued before this gets 401.
+    """
+    user = _user.get()
+    with database() as (conn, _):
+        store.delete_user(conn)
+        try:
+            delete_login(user)
+        except auth.AdminError as error:
+            log.error("deleting a login: %s", error)
+            raise HTTPException(status_code=502, detail=LOGIN_NOT_DELETED) from error
+    log.info("deleted an account")
+    return Response(status_code=204)
 
 
 @app.get("/api/weeks/{week_start}")

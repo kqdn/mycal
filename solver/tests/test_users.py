@@ -116,3 +116,62 @@ def test_users_see_only_their_own_weeks(client: TestClient, keys: Keys) -> None:
     assert [b["title"] for b in alice_week["blocks"]] == ["Alice's essay"]
     assert bob_week["blocks"] == []
 
+# Deleting an account
+
+
+def test_deleting_an_account_deletes_everything_it_owns(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    removed: list[object] = []
+    monkeypatch.setattr(api, "delete_login", removed.append)
+    user = uuid4()
+    headers = signed_in(keys, user)
+    client.post(
+        "/api/items",
+        json={"week_start": WEEK, "title": "Essay", "preset": "day", "day": "2026-11-18", "estimate_min": 60},
+        headers=headers,
+    )
+    assert rows_of(user) > 0
+
+    assert client.delete("/api/account", headers=headers).status_code == 204
+    assert rows_of(user) == 0
+    assert removed == [user]  # the Supabase login goes too
+
+
+def test_an_old_token_cant_bring_a_deleted_account_back(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "delete_login", lambda user: None)
+    user = uuid4()
+    headers = signed_in(keys, user)  # still valid after the deletion
+    assert client.get(f"/api/weeks/{WEEK}", headers=headers).status_code == 200
+    assert client.delete("/api/account", headers=headers).status_code == 204
+
+    for method, path in (("GET", f"/api/weeks/{WEEK}"), ("GET", "/api/frames"), ("DELETE", "/api/account")):
+        response = client.request(method, path, headers=headers)
+        assert response.status_code == 401
+        assert "deleted" in response.json()["detail"]
+    assert rows_of(user) == 0  # no new-user setup happened
+
+
+def test_deleting_one_account_leaves_others_alone(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "delete_login", lambda user: None)
+    alice, bob = uuid4(), uuid4()
+    with store.session(user_id=bob) as inside:
+        store.set_up_user(inside, "UTC")
+        store.put_item(inside, Item("Bob's errand", FlexPreset.DAY, preset_params={"day": "2026-11-18"}, estimate_min=30))
+    bob_rows = rows_of(bob)
+    client.get(f"/api/weeks/{WEEK}", headers=signed_in(keys, alice))
+    assert client.delete("/api/account", headers=signed_in(keys, alice)).status_code == 204
+    assert rows_of(bob) == bob_rows
+
+
+def test_if_supabase_refuses_nothing_is_deleted(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(user: object) -> None:
+        raise auth.AdminError("Supabase answered 500 deleting a login")
+
+    monkeypatch.setattr(api, "delete_login", refuse)
+    user = uuid4()
+    headers = signed_in(keys, user)
+    client.get(f"/api/weeks/{WEEK}", headers=headers)
+    before = rows_of(user)
+
+    assert client.delete("/api/account", headers=headers).status_code == 502
+    assert rows_of(user) == before
+    assert client.get(f"/api/weeks/{WEEK}", headers=headers).status_code == 200  # still not marked deleted
