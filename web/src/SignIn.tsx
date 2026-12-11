@@ -21,7 +21,7 @@ export function SignIn({ notice }: { notice: string | null }) {
     <main className="sign-in">
       <div className="sign-in-card">
         <div className="title-block">
-          <span className="eyebrow">mycal</span>
+          <span className="eyebrow">MyCal</span>
           <h1 className="page-title">Sign in</h1>
         </div>
         <p className="sign-in-line">Your schedule on every device.</p>
