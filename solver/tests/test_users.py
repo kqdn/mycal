@@ -162,16 +162,57 @@ def test_deleting_one_account_leaves_others_alone(client: TestClient, keys: Keys
     assert rows_of(bob) == bob_rows
 
 
-def test_if_supabase_refuses_nothing_is_deleted(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+def login_deleted_at(user: object) -> object:
+    """The account's deletion record: its login_deleted_at (None while the login is still to go)."""
+    with store.session(user_id=user) as conn:  # type: ignore[arg-type]
+        row = conn.execute("SELECT login_deleted_at FROM deleted_users WHERE user_id = app_user()").fetchone()
+    assert row is not None, "no deletion record"
+    return row["login_deleted_at"]
+
+
+def test_a_deleted_login_is_recorded(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "delete_login", lambda user: None)
+    user = uuid4()
+    headers = signed_in(keys, user)
+    client.get(f"/api/weeks/{WEEK}", headers=headers)
+    assert client.delete("/api/account", headers=headers).status_code == 204
+    assert login_deleted_at(user) is not None  # nothing left for the job to retry
+
+
+def test_if_supabase_refuses_the_data_is_still_deleted_and_the_login_waits(
+    client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def refuse(user: object) -> None:
-        raise auth.AdminError("Supabase answered 500 deleting a login")
+        raise auth.AdminError("Supabase answered 401 deleting a login")  # a revoked key, say
 
     monkeypatch.setattr(api, "delete_login", refuse)
     user = uuid4()
     headers = signed_in(keys, user)
     client.get(f"/api/weeks/{WEEK}", headers=headers)
-    before = rows_of(user)
+    assert rows_of(user) > 0
 
-    assert client.delete("/api/account", headers=headers).status_code == 502
-    assert rows_of(user) == before
-    assert client.get(f"/api/weeks/{WEEK}", headers=headers).status_code == 200  # still not marked deleted
+    response = client.delete("/api/account", headers=headers)
+    assert response.status_code == 202
+    assert response.json()["detail"] == api.LOGIN_PENDING
+    assert rows_of(user) == 0
+    assert login_deleted_at(user) is None  # the job retries it (job.finish_deletions)
+    assert client.get(f"/api/weeks/{WEEK}", headers=headers).status_code == 401  # the login can't get back in
+
+
+def test_the_login_is_only_deleted_once_the_data_is(client: TestClient, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = uuid4()
+    seen: list[tuple[int, object]] = []
+
+    def check_then_delete(deleting: object) -> None:
+        # Called after the data's deletion has committed: the rows are gone and the deletion is recorded.
+        seen.append((rows_of(deleting), login_deleted_at(deleting)))
+
+    monkeypatch.setattr(api, "delete_login", check_then_delete)
+    headers = signed_in(keys, user)
+    client.post(
+        "/api/items",
+        json={"week_start": WEEK, "title": "Essay", "preset": "day", "day": "2026-11-18", "estimate_min": 60},
+        headers=headers,
+    )
+    assert client.delete("/api/account", headers=headers).status_code == 204
+    assert seen == [(0, None)]

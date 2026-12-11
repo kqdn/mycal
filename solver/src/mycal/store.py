@@ -1255,11 +1255,34 @@ def was_deleted(conn: Connection, user_id: UUID) -> bool:
 
 
 def delete_user(conn: Connection) -> None:
-    """Delete every row the current user owns and remember the account as deleted."""
+    """Delete every row the current user owns and remember the account as deleted, its login still to go
+    (login_deleted_at empty until mark_login_deleted; see api.delete_account and job.finish_deletions)."""
     user_id = _required_user(conn)
     for table in reversed(USER_TABLES + ("state", "proposal", "push_subscriptions", "check_in_notifications")):
         conn.execute(f"DELETE FROM {table} WHERE user_id = app_user()")
     conn.execute("INSERT INTO deleted_users (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
+
+
+def mark_login_deleted(conn: Connection, user_id: UUID) -> None:
+    """Record that a deleted account's Supabase login is gone too, so nothing retries it."""
+    conn.execute(
+        "UPDATE deleted_users SET login_deleted_at = now() WHERE user_id = %s AND login_deleted_at IS NULL", (user_id,)
+    )
+
+
+DELETIONS_PER_TICK = 10
+
+
+def deletions_waiting(conn: Connection, limit: int = DELETIONS_PER_TICK) -> list[UUID]:
+    """Deleted accounts whose login may still be there, oldest first (the job's role reads every account's)."""
+    rows = conn.execute(
+        "SELECT user_id FROM deleted_users WHERE login_deleted_at IS NULL ORDER BY deleted_at LIMIT %s", (limit,)
+    )
+    return [row["user_id"] for row in rows]
+
+
+def count_deletions_waiting(conn: Connection) -> int:
+    return conn.execute("SELECT count(*) AS n FROM deleted_users WHERE login_deleted_at IS NULL").fetchone()["n"]
 
 
 # Push subscriptions (Milestone 11e). Not a user table: proposals and Accept never touch them.

@@ -241,6 +241,9 @@ class JobHealthOut(BaseModel):
     running: bool  # this process runs the job's thread
     leader: bool  # and holds the job lock (another instance may hold it instead)
     last_tick: datetime | None  # the last tick that finished; old means notifications have stopped
+    # Deleted accounts whose Supabase login is still to go (a count, no ids); staying above 0 means the
+    # login deletion keeps failing (a revoked service key, say). None until the job has ticked.
+    deletions_waiting: int | None = None
 
 
 class HealthOut(BaseModel):
@@ -254,7 +257,12 @@ def health() -> HealthOut:
     running = _job is not None and _job.running
     return HealthOut(
         ok=True,
-        job=JobHealthOut(running=running, leader=running and _job.leader, last_tick=_job.last_tick if _job else None),
+        job=JobHealthOut(
+            running=running,
+            leader=running and _job.leader,
+            last_tick=_job.last_tick if _job else None,
+            deletions_waiting=_job.deletions_waiting if _job else None,
+        ),
     )
 
 
@@ -495,7 +503,7 @@ def database() -> Iterator[tuple[Connection, SolverSettings]]:
         yield conn, settings
 
 
-LOGIN_NOT_DELETED = "Your account couldn't be deleted right now. Nothing was removed; try again later."
+LOGIN_PENDING = "Your data is deleted. Your sign-in will be removed in a few minutes."
 
 
 def delete_login(user: UUID) -> None:
@@ -503,23 +511,31 @@ def delete_login(user: UUID) -> None:
     auth.delete_login(user)
 
 
-@app.delete("/api/account", status_code=204)
-def delete_account() -> Response:
-    """Delete everything the signed-in user owns, then their Supabase login.
+class AccountDeletion(BaseModel):
+    detail: str
 
-    The login is deleted inside the request's transaction, last: if Supabase
-    refuses, the rows are rolled back (502) and the account still works. The
-    user goes in deleted_users, so a token issued before this gets 401.
+
+@app.delete("/api/account", status_code=204, responses={202: {"model": AccountDeletion}})
+def delete_account() -> Response:
+    """Delete everything the signed-in user owns, then their Supabase login, in that order.
+
+    The rows' deletion and the deleted_users record commit first, so from then on every token for the
+    account gets 401. Only then is the login deleted: 204. If Supabase can't be reached or refuses, the
+    record stays with login_deleted_at empty and the check-in job retries the login every minute (202).
+    So a login is never deleted while the data is still there, and a stopped deletion finishes on its own.
     """
     user = _user.get()
     with database() as (conn, _):
         store.delete_user(conn)
-        try:
-            delete_login(user)
-        except auth.AdminError as error:
-            log.error("deleting a login: %s", error)
-            raise HTTPException(status_code=502, detail=LOGIN_NOT_DELETED) from error
-    log.info("deleted an account")
+    log.info("deleted an account's data")
+    try:
+        delete_login(user)
+    except auth.AdminError as error:
+        log.error("deleting a login (the job will retry): %s", error)
+        return JSONResponse(status_code=202, content={"detail": LOGIN_PENDING})
+    with store.session(user_id=user) as conn:
+        store.mark_login_deleted(conn, user)
+    log.info("deleted an account's login")
     return Response(status_code=204)
 
 

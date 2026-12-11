@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 
-from mycal import FlexPreset, Item, job, store
+from mycal import FlexPreset, Item, auth, job, store
 from mycal.model import Block, BlockStatus, OnMiss
 from conftest import TEST_URL, open_admin_connection
 
@@ -181,6 +181,82 @@ def test_acting_for_one_user_the_job_cant_touch_anothers_rows(jobconn: store.Con
 def test_the_job_role_itself_can_only_read_what_it_needs(jobconn: store.Connection, statement: str) -> None:
     with pytest.raises(psycopg.errors.InsufficientPrivilege), jobconn.transaction():
         jobconn.execute(statement)
+
+
+# Finishing account deletions (migration 009)
+
+
+def deleted_account(conn: store.Connection) -> UUID:
+    """An account whose data Delete account removed, its login still to go (login_deleted_at empty)."""
+    user = new_user(conn)
+    store.act_as(conn, user)
+    store.delete_user(conn)
+    as_job(conn)
+    conn.execute("SELECT set_config('app.user_id', '', true)")  # the job acts for nobody here, as in tick
+    return user
+
+
+def waiting(conn: store.Connection) -> set[UUID]:
+    return set(store.deletions_waiting(conn, limit=100))
+
+
+def test_a_waiting_login_is_deleted_and_marked(jobconn: store.Connection) -> None:
+    alice, bob = deleted_account(jobconn), deleted_account(jobconn)
+    deleted: list[UUID] = []
+    job.tick(jobconn, NOW, Recorder(), delete_login=deleted.append)
+    assert set(deleted) == {alice, bob}
+    assert not waiting(jobconn) & {alice, bob}
+
+
+def test_a_failing_login_deletion_waits_for_the_next_tick(jobconn: store.Connection) -> None:
+    user = deleted_account(jobconn)
+    attempts: list[UUID] = []
+
+    def flaky(deleting: UUID) -> None:
+        attempts.append(deleting)
+        if len(attempts) == 1:
+            raise auth.AdminError("couldn't reach Supabase: timed out")
+
+    job.tick(jobconn, NOW, Recorder(), delete_login=flaky)
+    assert user in waiting(jobconn)
+    job.tick(jobconn, NOW + timedelta(minutes=1), Recorder(), delete_login=flaky)
+    assert attempts == [user, user]
+    assert user not in waiting(jobconn)
+
+
+def test_one_failing_account_doesnt_stop_the_next(jobconn: store.Connection) -> None:
+    alice, bob = deleted_account(jobconn), deleted_account(jobconn)
+
+    def refuse_alice(deleting: UUID) -> None:
+        if deleting == alice:
+            raise auth.AdminError("Supabase answered 500 deleting a login")
+
+    job.tick(jobconn, NOW, Recorder(), delete_login=refuse_alice)
+    assert alice in waiting(jobconn) and bob not in waiting(jobconn)
+
+
+def test_without_a_service_key_nothing_is_marked(jobconn: store.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(auth.SERVICE_ROLE_KEY_ENV, raising=False)
+    user = deleted_account(jobconn)
+    job.tick(jobconn, NOW, Recorder())
+    assert user in waiting(jobconn)
+
+
+def test_the_job_role_can_only_mark_a_waiting_deletion_finished(jobconn: store.Connection) -> None:
+    user = deleted_account(jobconn)
+    assert user in waiting(jobconn)  # it reads every account's record (job_reads_deletions)
+    store.mark_login_deleted(jobconn, user)  # through job_finishes_deletions: USING and WITH CHECK both pass
+    row = jobconn.execute("SELECT login_deleted_at FROM deleted_users WHERE user_id = %s", (user,)).fetchone()
+    assert row["login_deleted_at"] is not None
+    # A finished one can't be touched again (USING), so it can't be put back to waiting either.
+    assert jobconn.execute("UPDATE deleted_users SET login_deleted_at = now() WHERE user_id = %s", (user,)).rowcount == 0
+    other = deleted_account(jobconn)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), jobconn.transaction():  # WITH CHECK: only to finished
+        jobconn.execute("UPDATE deleted_users SET login_deleted_at = NULL WHERE user_id = %s", (other,))
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), jobconn.transaction():  # only that column
+        jobconn.execute("UPDATE deleted_users SET deleted_at = now() WHERE user_id = %s", (other,))
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), jobconn.transaction():
+        jobconn.execute("DELETE FROM deleted_users WHERE user_id = %s", (other,))
 
 
 # The loop

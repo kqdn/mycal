@@ -11,7 +11,8 @@ Not part of the solver: like api.py, a caller. Each tick:
    which keeps a waiting proposal), then claims each just-ended session
    (store.claim_notification), and only after the transaction commits sends to the user's
    devices. A crash between the two misses a notification; nothing is ever sent twice;
-3. deletes a subscription the push service says is gone (404 or 410), and old notification marks.
+3. deletes a subscription the push service says is gone (404 or 410), and old notification marks;
+4. deletes the Supabase login of any deleted account still waiting for it (finish_deletions).
 
 One instance runs at a time: the job's connection holds a session-level advisory lock for its
 whole life (so it connects directly or through Supabase's session-mode pooler, never the
@@ -35,7 +36,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from mycal import api, checkins, store
+from mycal import api, auth, checkins, store
 from mycal.model import Block, BlockStatus, Item
 from mycal.planner import local_monday
 
@@ -141,8 +142,46 @@ def deliver(conn: store.Connection, outgoing: list[Outgoing], send: Sender) -> N
             log.warning("a push failed: %s", error)
 
 
-def tick(conn: store.Connection, moment: datetime, send: Sender = send_push) -> int:
-    """One pass over every user with something due. Returns how many pushes went out (or were tried)."""
+LoginDeleter = Callable[[UUID], None]
+
+
+def _configured_deleter() -> LoginDeleter | None:
+    """auth.delete_login when the server can call Supabase's admin API, else None (locally, usually)."""
+    if os.environ.get(auth.SUPABASE_URL_ENV) and os.environ.get(auth.SERVICE_ROLE_KEY_ENV):
+        return auth.delete_login
+    return None
+
+
+def finish_deletions(conn: store.Connection, delete_login: LoginDeleter | None) -> None:
+    """Delete the Supabase login of each deleted account still waiting for it (api.delete_account commits
+    the data's deletion first and leaves the login to this when Supabase fails), and mark it done.
+
+    Runs as mycal_job, with no user set: migration 009's policies let it read every account's record and
+    mark one finished. A login already gone (404) counts as deleted. One account failing never stops the
+    next; it stays waiting for the next tick.
+    """
+    waiting = store.deletions_waiting(conn)
+    if not waiting:
+        return
+    if delete_login is None:
+        log.warning("%d deleted accounts still have a login; set %s to delete them", len(waiting), auth.SERVICE_ROLE_KEY_ENV)
+        return
+    for user in waiting:
+        try:
+            delete_login(user)
+        except Exception as error:  # noqa: BLE001 - AdminError or anything else: retried next tick
+            log.error("deleting a deleted account's login (retried next tick): %s", error)
+            continue
+        store.mark_login_deleted(conn, user)
+        log.info("deleted a deleted account's login")
+
+
+def tick(
+    conn: store.Connection, moment: datetime, send: Sender = send_push, delete_login: LoginDeleter | None = None
+) -> int:
+    """One pass over every user with something due, then accounts whose login still has to go.
+    Returns how many pushes went out (or were tried). `delete_login` defaults to auth.delete_login when
+    configured."""
     sent = 0
     for user in store.users_with_due_check_ins(conn, moment, NOTIFY_WITHIN, checkins.CHECK_IN_GRACE):
         try:
@@ -153,6 +192,10 @@ def tick(conn: store.Connection, moment: datetime, send: Sender = send_push) -> 
         deliver(conn, outgoing, send)
         sent += len(outgoing)
     store.clear_notifications(conn, moment - CLEAR_AFTER)
+    try:
+        finish_deletions(conn, delete_login or _configured_deleter())
+    except Exception:  # noqa: BLE001 - never stops notifications; the next tick tries again
+        log.exception("finishing account deletions failed")
     return sent
 
 
@@ -168,6 +211,7 @@ class Job:
     ) -> None:
         self.url, self.send, self.interval, self.clock = url, send, interval, clock
         self.last_tick: datetime | None = None  # the last tick that finished, for /health
+        self.deletions_waiting: int | None = None  # deleted accounts whose login is still to go, for /health
         self.leader = False  # whether this instance holds the job lock
         self._conn: store.Connection | None = None
         self._stop = threading.Event()
@@ -208,6 +252,7 @@ class Job:
             store.check_schema(self.url)
         moment = self.clock()
         tick(conn, moment, self.send)
+        self.deletions_waiting = store.count_deletions_waiting(conn)
         self.last_tick = moment
 
     def _connection(self) -> store.Connection:
