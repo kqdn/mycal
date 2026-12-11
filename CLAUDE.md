@@ -6,7 +6,7 @@ Full spec: `docs/PRD.md`. Read it before changing the data model or the solver.
 
 ## Current milestone
 
-Milestone 11 (accounts, Postgres and hosting), step c: the Postgres store. Steps a (notifications spike) and b (process state into the database) are done. The five steps (a to e) are under Milestones in `docs/PRD.md`; build them in order.
+Milestone 11 (accounts, Postgres and hosting), step d: users with Supabase Auth and row-level security. Steps a (notifications spike), b (process state into the database) and c (the Postgres store) are done. The five steps (a to e) are under Milestones in `docs/PRD.md`; build them in order.
 
 Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app), 7 (check-ins and on-miss policies), 8 (preview and accept re-plans: every change shows a new plan with Accept and Discard, except check-in Yes and Skip, which save right away), 9 (drag to move: a dragged block locks, and "+15 min" on a session still in progress) and 10 (a Today tab with a daily bar and circles that mark sessions done; projects with subtasks and a bar each; Back to edit from a new plan) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
 
