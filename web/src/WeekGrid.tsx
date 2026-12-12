@@ -278,11 +278,13 @@ export function WeekGrid({ week, onOpen, onAdd, focus, compare, onMove, moveBloc
                   columns.current[day] = element
                 }}
                 className={hover?.date === date && !drag ? 'day-column can-add' : 'day-column'}
-                onMouseMove={(event) => {
+                onPointerMove={(event) => {
+                  // Only a real mouse: a tap would leave the outline stuck where the finger was.
+                  if (event.pointerType !== 'mouse') return
                   const minutes = drag ? null : slotUnder(event, date)
                   setHover(minutes === null ? null : { date, minutes })
                 }}
-                onMouseLeave={() => setHover(null)}
+                onPointerLeave={() => setHover(null)}
                 onPointerDown={() => {
                   closingPopover.current = document.querySelector(':popover-open') !== null
                 }}
