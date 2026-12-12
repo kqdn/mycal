@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -453,3 +453,86 @@ def test_a_series_change_leaves_a_started_occurrence_whose_new_time_has_passed(
     split(client, series, "2026-11-17", start_time="06:00", end_time="07:00")  # earlier today: nothing to move to
 
     assert office_starts(client, WEEK) == ["Tue 17 08:00", "Fri 20 06:00"]
+
+
+# "This session": deleting one session of an item with others
+
+
+def delete_session(client: TestClient, block_id: str, propose: bool = True):
+    return client.delete(f"/api/blocks/{block_id}", params={"week": WEEK, "propose": propose})
+
+
+def gym(week: dict) -> list[dict]:
+    return sorted((b for b in week["blocks"] if b["title"] == "Gym"), key=starts)
+
+
+def test_this_session_takes_one_session_off_its_week(client: TestClient, db: store.Connection) -> None:
+    week = get(client)
+    first, *rest = gym(week)
+    assert len(rest) == 2 and all(b["deletes_alone"] for b in [first, *rest])
+
+    response = delete_session(client, first["id"])
+
+    assert response.status_code == 200, response.text
+    if response.json()["proposal"] is not None:  # held only when another session had to move
+        assert response.json()["proposal"]["summary"] == "Delete a session of Gym"
+        assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    else:
+        assert [b["id"] for b in gym(response.json())] == [b["id"] for b in rest]
+    assert len(gym(get(client))) == 2
+    assert client.get(f"/api/items/{first['item_id']}").json()["estimate_min"] == 120
+    assert store.hand_edited(db, UUID(first["item_id"]))  # a series edit leaves this week alone
+
+
+def test_this_session_saves_right_away_when_nothing_else_moves(client: TestClient) -> None:
+    first, *rest = gym(get(client))
+
+    response = delete_session(client, rest[-1]["id"])  # the last one: nothing waits on it
+
+    assert response.status_code == 200, response.text
+    assert response.json()["proposal"] is None
+    assert [(b["id"], b["start"]) for b in gym(response.json())] == [(b["id"], b["start"]) for b in [first, *rest[:-1]]]
+
+
+def with_check_ins(db: store.Connection, item_id: str) -> None:
+    item = store.get_item(db, UUID(item_id))
+    assert item is not None
+    store.put_item(db, replace(item, checkable=True))
+
+
+def test_a_session_waiting_for_its_check_in_can_be_deleted(
+    client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = gym(get(client))[0]
+    with_check_ins(db, first["item_id"])
+    monkeypatch.setattr(api, "now", lambda: ends(first) + timedelta(minutes=5))
+    assert first["id"] in [c["block_id"] for c in client.get("/api/check-ins").json()]
+
+    response = delete_session(client, first["id"], propose=False)
+
+    assert response.status_code == 200, response.text
+    assert first["id"] not in [b["id"] for b in response.json()["blocks"]]
+    assert first["id"] not in [c["block_id"] for c in client.get("/api/check-ins").json()]
+
+
+def test_this_session_is_refused_for_a_fixed_event_every_day_work_or_a_lone_session(client: TestClient) -> None:
+    week = get(client)
+    lecture = block(week, "Algorithms lecture")
+    piano = block(week, "Practice piano")
+    single = next(b for b in week["blocks"] if not b["fixed"] and b["sessions"] == 1)
+    for b in (lecture, piano, single):
+        assert not b["deletes_alone"]
+        assert delete_session(client, b["id"]).status_code == 422, b["title"]
+
+
+def test_this_session_is_refused_once_it_is_over_or_answered(
+    client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = gym(get(client))[0]
+    monkeypatch.setattr(api, "now", lambda: ends(first) + timedelta(minutes=5))
+    assert delete_session(client, first["id"]).status_code == 422  # no check-ins, so it's over
+
+    with_check_ins(db, first["item_id"])
+    answer = client.post(f"/api/blocks/{first['id']}/check-in", params={"week": WEEK}, json={"answer": "yes"})
+    assert answer.status_code == 200, answer.text
+    assert delete_session(client, first["id"]).status_code == 422

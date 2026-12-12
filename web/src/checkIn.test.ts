@@ -6,6 +6,7 @@ import {
   bannerTitle,
   blockKind,
   canCheckIn,
+  canDeleteSession,
   canExtend,
   checkInLine,
   checkInRequest,
@@ -57,6 +58,7 @@ function block(changes: Partial<Block>): Block {
     history: false,
     kept: 0,
     deleted: false,
+    deletes_alone: false,
     locked: false,
     on_miss: 'reschedule',
     ...changes,
@@ -251,6 +253,14 @@ describe('+15 min', () => {
   it('is not offered once answered, or on kept records', () => {
     expect(canExtend({ ...session, status: 'done' }, after)).toBe(false)
     expect(canExtend({ ...session, deleted: true }, during)).toBe(false)
+  })
+
+  it('"This session" follows the same rule, for work the server says can lose one session', () => {
+    const alone = { ...session, deletes_alone: true }
+    expect([canDeleteSession(alone, '2026-11-17T21:00:00Z'), canDeleteSession(alone, after)]).toEqual([true, true])
+    expect(canDeleteSession({ ...alone, checkable: false }, after)).toBe(false)
+    expect(canDeleteSession({ ...alone, status: 'done' }, after)).toBe(false)
+    expect(canDeleteSession(session, during)).toBe(false)
   })
 
   it('names one slot of the slot setting', () => {

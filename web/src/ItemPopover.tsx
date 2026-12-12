@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Block, RepeatOut } from './api'
-import { canCheckIn, canExtend, checkInLine, extendLabel } from './checkIn'
+import { canCheckIn, canDeleteSession, canExtend, checkInLine, extendLabel } from './checkIn'
 import {
   confirmLine,
   dueLine,
   keepLine,
   kindLine,
+  occurrenceChoice,
   popoverPosition,
+  SESSION_LINE,
   skipLine,
   unscheduledLine,
   whenLine,
@@ -28,6 +30,9 @@ export type PopoverTarget = (
 /** Which an action on an occurrence of a series reaches: this date only, or the series. */
 export type Scope = 'one' | 'series'
 
+/** What a delete reaches: one session of the item ("This session"), the item, or the series. */
+export type DeleteScope = Scope | 'session'
+
 interface Props {
   target: PopoverTarget
   timezone: string
@@ -39,7 +44,7 @@ interface Props {
   opening: boolean // Edit is loading the item
   openError: string | null
   onEdit: (scope: Scope) => void
-  onDelete: (scope: Scope) => void
+  onDelete: (scope: DeleteScope) => void
   onCheckIn: (block: Block) => void
   onUnlock: (block: Block) => void
   onExtend: (block: Block) => void
@@ -61,7 +66,7 @@ export function ItemPopover({
   const cancel = useRef<HTMLButtonElement>(null)
   // The actions row, or in its place: confirming a delete, or (for a series) picking what Edit changes.
   const [step, setStep] = useState<Step>(target.startAt ?? 'actions')
-  const [chosen, setChosen] = useState<Scope>('one') // which delete is running, for its "Deleting..." label
+  const [chosen, setChosen] = useState<DeleteScope>('one') // which delete is running, for its "Deleting..." label
   const confirming = step !== 'actions'
   const [openedAt] = useState(() => new Date().toISOString()) // "now" for "Already started"
 
@@ -108,11 +113,34 @@ export function ItemPopover({
   const checkIn = target.kind === 'block' && !deleted && canCheckIn(target.block, openedAt) ? target.block : null
   // A session that's running long (started, no answer yet) can get one more slot.
   const extend = target.kind === 'block' && canExtend(target.block, openedAt) ? target.block : null
+  // One session of work with others, with no answer yet, can be deleted on its own ("This session").
+  const alone = target.kind === 'block' && canDeleteSession(target.block, openedAt)
   // A session you placed by hand that hasn't started can go back to the planner.
   const unlock =
     target.kind === 'block' && !deleted && target.block.locked && Date.parse(target.block.start) > Date.parse(openedAt)
       ? target.block
       : null
+
+  const occurrenceDate = target.kind === 'block' ? target.block.occurrence_date : null
+  const occurrence = occurrenceChoice(repeat?.per_week ?? false, occurrenceDate)
+
+  /** One of the delete confirm's red buttons; it says "Deleting..." while its own delete runs. */
+  function deleteButton(scope: DeleteScope, label: string) {
+    return (
+      <button
+        key={scope}
+        type="button"
+        className="secondary-button danger"
+        disabled={deleting}
+        onClick={() => {
+          setChosen(scope)
+          onDelete(scope)
+        }}
+      >
+        {deleting && chosen === scope ? 'Deleting...' : label}
+      </button>
+    )
+  }
 
   // E and Delete do what the Edit and Delete item buttons do, from any step, so you can switch
   // between "Edit which?" and the delete confirm without starting over. Not while a delete or an
@@ -215,16 +243,24 @@ export function ItemPopover({
       {step === 'confirm' && !repeat && (
         <div className="popover-confirm">
           <div>
-            <p className="confirm-question">Delete this item?</p>
-            <p className="confirm-detail">{history ? keepLine(sessions, kept) : confirmLine(sessions)}</p>
+            <p className="confirm-question">{alone ? 'Delete which?' : 'Delete this item?'}</p>
+            <p className="confirm-detail">
+              {alone && `${SESSION_LINE} Whole item: `}
+              {history ? keepLine(sessions, kept) : confirmLine(sessions)}
+            </p>
           </div>
           <div className="popover-actions">
             <button ref={cancel} type="button" className="secondary-button" disabled={deleting} onClick={() => setStep('actions')}>
               Cancel
             </button>
-            <button type="button" className="secondary-button danger" disabled={deleting} onClick={() => onDelete('one')}>
-              {deleting ? 'Deleting...' : 'Delete'}
-            </button>
+            {alone ? (
+              <>
+                {deleteButton('session', 'This session')}
+                {deleteButton('one', 'Whole item')}
+              </>
+            ) : (
+              deleteButton('one', 'Delete')
+            )}
           </div>
           {error && <p className="field-error">Couldn't delete it: {error}</p>}
         </div>
@@ -235,7 +271,8 @@ export function ItemPopover({
           <div>
             <p className="confirm-question">Delete which?</p>
             <p className="confirm-detail">
-              {skipLine(target.kind === 'block' ? target.block.occurrence_date : null)}
+              {alone && `${SESSION_LINE} `}
+              {alone ? occurrence.line : skipLine(occurrenceDate)}
               {history ? ', keeping its sessions that started on your calendar' : ''}. All stops it repeating:
               dates that haven't started go, and past ones stay.
             </p>
@@ -244,20 +281,9 @@ export function ItemPopover({
             <button ref={cancel} type="button" className="secondary-button" disabled={deleting} onClick={() => setStep('actions')}>
               Cancel
             </button>
-            {(['one', 'series'] as const).map((scope) => (
-              <button
-                key={scope}
-                type="button"
-                className="secondary-button danger"
-                disabled={deleting}
-                onClick={() => {
-                  setChosen(scope)
-                  onDelete(scope)
-                }}
-              >
-                {deleting && chosen === scope ? 'Deleting...' : scope === 'one' ? 'This' : 'All'}
-              </button>
-            ))}
+            {alone && deleteButton('session', 'This session')}
+            {deleteButton('one', alone ? occurrence.label : 'This')}
+            {deleteButton('series', 'All')}
           </div>
           {error && <p className="field-error">Couldn't delete it: {error}</p>}
         </div>

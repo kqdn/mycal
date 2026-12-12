@@ -136,6 +136,17 @@ export function canExtend(block: Pick<Block, 'deleted' | 'status' | 'start' | 'e
   return !block.deleted && block.status === 'planned' && open
 }
 
+/**
+ * Whether Delete offers "This session": flexible work with other sessions (the server's deletes_alone), and this
+ * one has no answer yet, by the same rule as "+15 min".
+ */
+export function canDeleteSession(
+  block: Pick<Block, 'deletes_alone' | 'deleted' | 'status' | 'start' | 'end' | 'checkable'>,
+  now: string,
+): boolean {
+  return block.deletes_alone && canExtend(block, now)
+}
+
 /** The "+15 min" button's label for the slot setting: "+15 min", "+30 min", "+1h". */
 export function extendLabel(slotMin: number): string {
   return slotMin < 60 ? `+${slotMin} min` : `+${estimateLabel(slotMin)}`

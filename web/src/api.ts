@@ -36,6 +36,8 @@ export interface Block {
   on_miss: OnMiss // what a No does (an exact item's Reschedule comes as Skip)
   kept: number // the item's sessions that started, in every week: deleting it keeps them when it has history
   deleted: boolean // a kept session of a deleted item, shown as a record only
+  // "This session" can delete it alone (flexible work with other sessions); canDeleteSession also checks it has no answer yet
+  deletes_alone: boolean
 }
 
 export type BlockStatus = 'planned' | 'done' | 'partial' | 'missed' | 'unanswered'
@@ -393,6 +395,11 @@ export async function moveBlock(blockId: string, start: string, week: DateString
  */
 export async function extendBlock(blockId: string, week: DateString): Promise<Week> {
   return sendForWeek(`/api/blocks/${blockId}/extend?week=${week}`, 'POST', { propose: true })
+}
+
+/** DELETE /api/blocks/{id}: "This session", one session off its item, with its time. */
+export async function deleteBlock(blockId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/blocks/${blockId}?week=${week}&propose=true`, 'DELETE')
 }
 
 /** POST /api/blocks/{id}/unlock: hand a locked session back to the planner. */

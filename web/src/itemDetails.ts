@@ -53,6 +53,20 @@ export function skipLine(occurrenceDate: DateString | null | undefined): string 
   return `This skips only ${occurrenceDate ? dayName(occurrenceDate) : 'this date'}`
 }
 
+/** What "This session" does, ahead of the other choices in the delete confirm. */
+export const SESSION_LINE = 'This session deletes only this one and takes its time off the item.'
+
+/**
+ * The delete confirm's choice for the whole occurrence of a series, when "This session" is offered too:
+ * "This week" for an "N times a week" series (one occurrence a week), else "This date".
+ */
+export function occurrenceChoice(perWeek: boolean, occurrenceDate: DateString | null | undefined): { label: string; line: string } {
+  if (perWeek) {
+    return { label: 'This week', line: `This week skips the week of ${occurrenceDate ? dayName(occurrenceDate) : 'this date'}` }
+  }
+  return { label: 'This date', line: `This date skips only ${occurrenceDate ? dayName(occurrenceDate) : 'this date'}` }
+}
+
 /** The kind line for an Unscheduled row: its reason, or why it has no times, then its estimate. */
 export function unscheduledLine(item: UnscheduledItem): string {
   const why = item.reason ?? 'Not scheduled: it has no times to go in yet'

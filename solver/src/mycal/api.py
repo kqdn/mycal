@@ -338,6 +338,8 @@ class BlockOut(BaseModel):
     # Deleting an item with history keeps its sessions that started: how many, in every week.
     kept: int = 0
     deleted: bool = False  # a kept session of a deleted (archived) item, shown as a record only
+    # "This session" can delete it alone (deletes_alone, with another session); the page also checks it has no answer yet.
+    deletes_alone: bool = False
 
 
 class CheckInOut(BaseModel):
@@ -1095,6 +1097,63 @@ def extend_block(block_id: UUID, request: ExtendIn, week: date) -> WeekOut:
             conn, settings, change, first, max(first, max(weeks)), moment, log_name=summary, timed_out=CHANGE_TIMED_OUT,
             broke=items_would_not_fit, propose=summary if request.propose else None,
             save_if_only={block.id}, save_if_only_items={item.id} if fixed else None,
+        )
+        log.info("%s (%s)", summary, "proposed" if held else "saved")
+        return _view(conn, settings, week, moment)
+
+
+SESSION_NOT_DELETABLE = "Only a session with no answer yet, of an item with other sessions, can be deleted on its own."
+
+
+def deletes_alone(item: Item) -> bool:
+    """Whether one session of `item` can be deleted on its own, taking its minutes off the item's work:
+    flexible work with a stored estimate, not a fixed event and not an "every one of these days" item,
+    whose work comes from its days. It also needs another session (see delete_block)."""
+    if item.flex_preset in (FlexPreset.EXACT, FlexPreset.PROJECT) or item.estimate_min is None:
+        return False
+    return not (item.flex_preset is FlexPreset.DAYS and item.preset_params.get("every_day", False))
+
+
+def _minutes(block: Block) -> int:
+    return int((block.end - block.start).total_seconds() // 60)
+
+
+@app.delete("/api/blocks/{block_id}")
+def delete_block(block_id: UUID, week: date, propose: bool = False) -> WeekOut:
+    """"This session": delete one session with no answer yet (before it starts, while it runs, or,
+    with check-ins, until it's checked in), and take its minutes off the item's work, so an
+    "N times a week" item gets one fewer session that week. With `propose`, it is saved right away
+    when no other session moves, else held as a new plan.
+    """
+    with database() as (conn, settings):
+        moment = now()
+        block, item = _block_and_item(conn, block_id)
+        others = [b for b in store.list_blocks(conn, include_archived=True) if b.item_id == item.id and b.id != block.id]
+        minutes = _minutes(block)
+        over = block.end <= moment and not item.checkable
+        if (
+            block.status is not BlockStatus.PLANNED
+            or over
+            or not others
+            or not deletes_alone(item)
+            or store.is_archived(conn, item.id)
+            or (item.estimate_min or 0) <= minutes
+        ):
+            raise HTTPException(status_code=422, detail=SESSION_NOT_DELETABLE)
+        smaller = replace(item, estimate_min=(item.estimate_min or 0) - minutes)
+
+        def change(target: Connection) -> None:
+            store.put_item(target, smaller)
+            if smaller.series_id is not None:
+                store.mark_hand_edited(target, smaller.id)  # a series edit leaves this week's change alone
+            store.delete_blocks(target, [block.id])
+
+        summary = f"Delete a session of {item.title}"
+        weeks = weeks_of_blocks([block], settings.timezone) + list(span_for_item(item, settings.timezone, moment))
+        first = max(min(weeks), local_monday(moment, settings.timezone))
+        held = _change_and_plan(
+            conn, settings, change, first, max(first, max(weeks)), moment, log_name=summary, timed_out=CHANGE_TIMED_OUT,
+            broke=items_would_not_fit, propose=summary if propose else None, save_if_only={block.id},
         )
         log.info("%s (%s)", summary, "proposed" if held else "saved")
         return _view(conn, settings, week, moment)
@@ -3227,6 +3286,8 @@ def _week_out(conn: Connection, settings: SolverSettings, week_start: date, mome
                 on_miss=checkins.policy_for(items[b.item_id]).value,
                 kept=kept.get(b.item_id, 0),
                 deleted=b.item_id not in live,
+                deletes_alone=b.item_id in live and len(sessions[b.item_id]) > 1 and deletes_alone(items[b.item_id])
+                and (items[b.item_id].estimate_min or 0) > _minutes(b),
             )
             for b in blocks
         ],

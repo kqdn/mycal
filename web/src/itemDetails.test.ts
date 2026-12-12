@@ -5,6 +5,7 @@ import {
   dueLine,
   keepLine,
   kindLine,
+  occurrenceChoice,
   popoverPosition,
   skipLine,
   unscheduledLine,
@@ -35,6 +36,7 @@ function block(changes: Partial<Block>): Block {
     history: false,
     kept: 0,
     deleted: false,
+    deletes_alone: false,
     locked: false,
     on_miss: 'reschedule',
     ...changes,
@@ -100,6 +102,11 @@ describe('dueLine and skipLine', () => {
   it('names the date an occurrence skips', () => {
     expect(skipLine('2026-11-27')).toBe('This skips only Fri, Nov 27')
     expect(skipLine(null)).toBe('This skips only this date')
+  })
+
+  it('names the whole occurrence beside "This session": the week for an N times a week series', () => {
+    expect(occurrenceChoice(true, '2026-11-16')).toEqual({ label: 'This week', line: 'This week skips the week of Mon, Nov 16' })
+    expect(occurrenceChoice(false, '2026-11-27')).toEqual({ label: 'This date', line: 'This date skips only Fri, Nov 27' })
   })
 })
 

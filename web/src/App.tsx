@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   acceptProposal,
   clearWeekCache,
+  deleteBlock,
   deleteItem,
   deleteSeries,
   discardProposal,
@@ -44,7 +45,7 @@ import { movedEvent, movedSeries } from './drag'
 import { pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
 import { weekAfterDelete } from './itemDetails'
 import { formAt, formFrom, toRequest, type ItemForm } from './itemForm'
-import { ItemPopover, type PopoverTarget, type Scope } from './ItemPopover'
+import { ItemPopover, type DeleteScope, type PopoverTarget, type Scope } from './ItemPopover'
 import { NewItemDialog } from './NewItemDialog'
 import { changedBlocks, otherSpot, proposalChanges, shownWeek } from './proposal'
 import { ProposalBar } from './ProposalBar'
@@ -320,7 +321,7 @@ export default function App({ account }: { account: Account }) {
     }
   }, [weekStart, reload])
 
-  async function remove(target: PopoverTarget, scope: Scope) {
+  async function remove(target: PopoverTarget, scope: DeleteScope) {
     const { itemId, title } = target
     const seriesId = seriesOf(target)
     setPending((ids) => new Set(ids).add(itemId))
@@ -331,8 +332,13 @@ export default function App({ account }: { account: Account }) {
     })
     try {
       // "This one" on an occurrence deletes the item; the server skips its date so it doesn't come back.
+      // "This session" deletes one block and takes its time off the item.
       const week =
-        scope === 'series' && seriesId ? await deleteSeries(seriesId, weekStart) : await deleteItem(itemId, weekStart)
+        scope === 'session' && target.kind === 'block'
+          ? await deleteBlock(target.block.id, weekStart)
+          : scope === 'series' && seriesId
+            ? await deleteSeries(seriesId, weekStart)
+            : await deleteItem(itemId, weekStart)
       if (openItem.current === itemId) setOpen(null)
       // Only replace the displayed week if it's still the one being viewed;
       // other weeks were dropped from the cache and reload when viewed.
