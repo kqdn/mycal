@@ -7,7 +7,17 @@ from uuid import uuid4
 import pytest
 
 from mycal import Block, BlockStatus, Constraint, FlexPreset, Item, OnMiss, SolverSettings, Window
-from mycal.problem import Target, build_problem, covered_min, session_min, slot_start, split_slots
+from mycal.problem import (
+    EXTRA_SPLIT_SESSIONS,
+    Target,
+    build_problem,
+    covered_min,
+    fixed_split,
+    session_bounds,
+    session_min,
+    slot_start,
+    split_slots,
+)
 
 LA = "America/Los_Angeles"
 SETTINGS = SolverSettings(timezone=LA)
@@ -17,6 +27,48 @@ DAY = Window(MON_9AM, MON_9AM + timedelta(hours=8))
 
 def task(minutes: int | None, max_chunk_min: int | None = None, windows: list[Window] = [DAY]) -> Item:
     return Item("Task", FlexPreset.CUSTOM, windows=windows, estimate_min=minutes, max_chunk_min=max_chunk_min)
+
+
+def splittable(minutes: int, shortest: int, longest: int) -> Item:
+    return Item(
+        "Essay", FlexPreset.CUSTOM, windows=[DAY], estimate_min=minutes, min_chunk_min=shortest, max_chunk_min=longest
+    )
+
+
+@pytest.mark.parametrize(
+    "shortest, longest, total, bounds",
+    [
+        (30, 120, 12, (2, 8)),  # 3h of 30m to 2h sessions
+        (20, 50, 12, (2, 3)),  # shortest rounds up, longest down
+        (60, 60, 6, (3, 4)),  # 90m in exactly-1h sessions can't be done: the shortest gives way
+        (30, 120, 1, (1, 8)),  # less work than one shortest session
+    ],
+)
+def test_session_bounds_in_slots(shortest: int, longest: int, total: int, bounds: tuple[int, int]) -> None:
+    assert session_bounds(splittable(total * 15, shortest, longest), total, 15) == bounds
+
+
+def test_a_splittable_item_gets_candidate_sessions_sharing_one_total() -> None:
+    problem = build_problem([splittable(180, 30, 120)], [], [], SETTINGS)
+    assert len(problem.chunks) == 2 + EXTRA_SPLIT_SESSIONS  # 3h needs at least two 2h sessions
+    assert all(c.flexible and (c.min_size, c.size) == (2, 8) for c in problem.chunks)
+    assert list(problem.split_totals.values()) == [12]
+
+
+def test_candidate_sessions_never_outnumber_what_the_shortest_allows() -> None:
+    # 1h of 30m to 2h sessions: one 1h session or two of 30m, never more.
+    assert len(build_problem([splittable(60, 30, 120)], [], [], SETTINGS).chunks) == 2
+
+
+def test_a_splittable_item_whose_work_is_one_session_gets_an_ordinary_chunk() -> None:
+    [chunk] = build_problem([splittable(45, 30, 120)], [], [], SETTINGS).chunks
+    assert (chunk.flexible, chunk.size) == (False, 3)
+
+
+def test_fixed_split_gives_the_fewest_near_equal_sessions() -> None:
+    problem = fixed_split(build_problem([splittable(300, 30, 120)], [], [], SETTINGS))
+    assert sorted(c.size for c in problem.chunks) == [6, 7, 7]
+    assert problem.split_totals == {}
 
 
 @pytest.mark.parametrize("fields", [{"earliness_slack_min": -1}, {"work_limit": 0}, {"slot_min": 0}])

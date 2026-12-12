@@ -70,7 +70,11 @@ def solve(
             never `flex_preset` or `preset_params`. An item with no windows is
             skipped. An item with no estimate is a fixed event: one block at
             its single window's real times, never moved or rounded to the
-            slot grid.
+            slot grid. A splittable item (min_chunk_min set) gets as many
+            sessions as the engine picks, each from min_chunk_min to
+            max_chunk_min long, adding up to its remaining work (see
+            problem.session_bounds for work no such split can hold).
+            Backtracking always picks the fewest near-equal sessions.
         blocks: existing blocks. Locked blocks and completion history (any
             status other than planned) are kept and returned unchanged.
             Unlocked planned blocks are the current plan: they are replaced,
@@ -99,7 +103,10 @@ def solve(
         - fixed events may overlap each other and kept blocks (double
           booking); each overlap is reported in `overlaps`, never refused
         - all blocks of an item end by its deadline
-        - an item starts after every item in `depends_on` has ended
+        - an item starts after every item in `depends_on` has ended (its
+          work already done, out of order, is exempt: only its blocks still
+          planned count)
+        - a splittable item's sessions stay within its session lengths
         - with `one_block_per_day`, no two of an item's blocks share a local day
         - daily limits: minutes on a limited local day stay within the limit
           (if kept blocks alone exceed it, nothing more is placed that day)
@@ -107,7 +114,8 @@ def solve(
     Partial placement: when not all remaining work fits, a second search
     places as much as it can within the same hard constraints. Blocks can be
     left out or shortened (they keep their start and lose slots from the end;
-    an item with `keep_length` is never shortened, only left out),
+    an item with `keep_length` is never shortened, only left out, and a
+    splittable item's session never below its shortest),
     and `unplaced` lists the minutes that have no block. CP-SAT leaves out as
     few slots as it can find within the work limit; backtracking is a greedy
     best effort and may leave out more. A plan that fits never goes through
@@ -120,7 +128,14 @@ def solve(
     """
     problem = build_problem(items, blocks, constraints, settings, work_frames)
     engine = ENGINES[settings.engine]
-    found = engine(problem, False)
+    try:
+        found = engine(problem, False)
+    except RuntimeError:
+        # The work limit ran out with no plan and no proof that none exists. Splittable items
+        # make that likelier on an overfull week; partial placement still finds a plan.
+        if not partial:
+            raise
+        found = SearchResult(None, "UNKNOWN")
     if found.blocks is None:
         if not partial:
             return SolveResult(feasible=False, status=found.status, unplaced=_unplaced(problem, []))
@@ -138,7 +153,7 @@ def solve(
 
 
 def _unplaced(problem: Problem, placed: list[Block]) -> list[Unplaced]:
-    """Per item, in chunk order: the minutes of its chunks that `placed` doesn't hold.
+    """Per item, in chunk order: the minutes of its chunks (a splittable item's total) that `placed` doesn't hold.
 
     Chunks are whole slots, so the count is capped at the item's real
     remaining work (50 minutes on a 15-minute grid is 4 slots, but 50 minutes).
@@ -146,7 +161,10 @@ def _unplaced(problem: Problem, placed: list[Block]) -> list[Unplaced]:
     slot_min = problem.settings.slot_min
     wanted: dict[UUID, int] = defaultdict(int)
     for chunk in problem.chunks:
-        wanted[chunk.item_id] += chunk.size
+        if chunk.flexible:
+            wanted[chunk.item_id] = problem.split_totals[chunk.item_id]  # its candidates share one total
+        else:
+            wanted[chunk.item_id] += chunk.size
     for block in placed:
         wanted[block.item_id] -= (block.end - block.start) // timedelta(minutes=slot_min)
     return [

@@ -14,53 +14,79 @@ is true (OnlyEnforceIf). The day variables express one_block_per_day as "at
 most one per item per day" and daily limits as "minutes on this day at most
 the limit", and make the score below linear.
 
+A splittable item (Chunk.min_size set) gets several candidate sessions
+instead of fixed chunks. Each is an optional interval: a `present` boolean
+and a size variable, either 0 (left out) or from the shortest to the longest
+session, and the placed sizes add up to the item's remaining work. Which
+lengths fit at a start is a table, (start, most slots that fit there), worked
+out ahead of time from the windows, the deadline and the kept blocks. The day
+booleans add up to `present` instead of to one, and a session's slots on a
+day become a "size on day d" variable that is 0 unless it starts on d, which
+keeps daily limits and the score linear. Candidates of one item start in
+order, and a later one is placed only if an earlier one is, so the search
+never tries the same sessions in another order.
+
+A problem with splittable items is solved in two stages. Stage A is that
+model without the lowest score tier (earlier in the frame): it settles how
+many sessions each splittable item gets and how long each is, exactly in
+every other tier. Stage B is the ordinary model with those sessions fixed,
+scored in full, with stage A's plan as a hint. In one model the optional
+variable-length sessions keep CP-SAT from closing the lowest tier's gap
+before the work limit. Before solving, a slot count (_overloaded) proves an
+overfull week infeasible, which CP-SAT's own overlap reasoning can't do
+when sessions are optional.
+
 Score, minimized, in strict priority order. Each tier's weight is at least
 the most all lower tiers can add up to, plus the slack, plus one, so a plan
 that is worse in any higher tier always scores more than `slack` above the
 best plan:
-    1. stability: blocks moved away from their current start
+    1. stability: blocks moved away from their current start (or, for a
+       splittable item's session, resized or left out)
     2. spread: extra blocks of the same item on one local day
     3. preferences: weighted soft constraints (time_preference: a block's
        slots on the wrong side of its preferred or avoided windows;
        rest_between: sessions too few days apart)
     4. earlier week: each block's slots times how many weeks after the first
-       week it starts in. It only picks the week; within a week the tiers
-       below pick the day. So work lands in the earliest week with room and
-       spills into a later week only when it has to. A one-week solve has
-       nothing to choose here.
-    5. balance: the fullest local day, as load / work-frame minutes, kept
+       week it starts in. It only picks the week, never the day: every day
+       of the first week costs nothing. So work lands in the earliest week
+       with room and spills into a later week only when it has to. A
+       one-week solve has nothing to choose here.
+    5. fewer sessions: how many sessions the splittable items get. Below
+       earlier week, so two sessions this week beat one next week; above
+       balance, so evening out the days never chops work into more pieces.
+    6. balance: the fullest local day, as load / work-frame minutes, kept
        blocks included (a day with no work frame is left out)
-    6. earlier in the frame: slots from the start of the work-frame
+    7. earlier in the frame: slots from the start of the work-frame
        occurrence (else the item window) holding each block's start
 
 Partial placement (only when the full model is infeasible) takes two solves,
 most important goal first (a lexicographic solve):
-    1. Shrink: a separate model where each chunk also gets a size variable
-       from 0 to its full size. The score is the slots left out, and on a
-       tie the current blocks moved or cut (stability), so new work doesn't
-       push out work that already has its place.
-       A block keeps its start and loses slots from the end, and size 0
-       leaves it out (an optional interval, whose `present` boolean is true
-       when size is at least 1). For each start slot a table gives the most
-       slots that fit there before the window closes, the deadline or a kept
-       block, and the size stays within it. The day booleans add up to
-       `present` instead of to one, and a chunk's slots on a day become a
-       "size on day d" variable that is 0 unless the chunk starts on d,
-       which keeps daily limits linear.
+    1. Shrink: a separate model where every chunk is optional with a size
+       variable, from 0 to its full size (a splittable item's sessions from
+       0 or its shortest to its longest, adding up to at most its work). The
+       score is the slots left out, then on a tie the current blocks moved or
+       cut (stability), so new work doesn't push out work that already has
+       its place, then the fewest sessions. A block keeps its start and loses
+       slots from the end; the same (start, most slots) tables limit the size.
     2. Place: the ordinary model above, on the chunks cut to the sizes the
-       first solve chose (left-out chunks dropped), with its plan as a hint.
+       first solve chose (left-out chunks dropped, sessions fixed at their
+       chosen lengths), with its plan as a hint.
 The first solve settles how much fits, the second scores where it goes.
-Putting "slots left out" on top of the six tiers in one model makes its
-weight so large that the gap limit never stops the search: on an overfull
-sample week that ran out the work limit twice over and still left out more.
+Putting "slots left out" on top of the tiers in one model makes its weight
+so large that the gap limit never stops the search: on an overfull sample
+week that ran out the work limit twice over and still left out more.
 
 Stopping is deterministic: one worker, a fixed seed, no wall-clock limit.
 CP-SAT stops when it proves its plan is within `slack` of the best (the gap
 limit), where slack is earliness_slack_min per flexible block, in slots.
-Because of the weights above, only tier 6 can come out worse, and by at most
-`slack` slots summed over the week. Proving the exact tier-5 optimum can take
+Because of the weights above, only tier 7 can come out worse, and by at most
+`slack` slots summed over the week. Proving the exact tier-7 optimum can take
 minutes, since many arrangements tie in the tiers above. A deterministic
 work limit is the backstop. Same input and same OR-Tools version, same plan.
+
+A dependency holds between placed work, and against planned kept blocks
+(locked, fixed). A dependent's work that is already done, out of order,
+doesn't push its prerequisite's work before it.
 """
 
 from __future__ import annotations
@@ -75,7 +101,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from mycal.model import Block, Window
+from mycal.model import Block, BlockStatus, Window
 from mycal.problem import (
     Chunk,
     Problem,
@@ -97,17 +123,19 @@ Interval = tuple[int, int]
 
 @dataclass(slots=True)
 class BuiltModel:
-    """The CP-SAT model for a problem: one start variable per chunk, and the slack in slots.
+    """The CP-SAT model for a problem: one start and size per chunk, and the slack in slots.
 
-    `chunks` are the chunks in the model, in the order of `starts`. A partial
-    model leaves out chunks with no room at all and has a size variable per chunk.
+    `chunks` are the chunks in the model, in the order of `starts`. A chunk
+    with no room at all is left out of a partial model, as is a splittable
+    item's candidate session with no room. `sizes` holds a size variable for
+    each chunk whose length is chosen, and the fixed length for the others.
     """
 
     model: cp_model.CpModel
     starts: list[cp_model.IntVar]
     slack: int
     chunks: list[Chunk] = field(default_factory=list)
-    sizes: list[cp_model.IntVar] = field(default_factory=list)
+    sizes: list[cp_model.LinearExprT] = field(default_factory=list)
 
 
 def search(problem: Problem, partial: bool = False) -> SearchResult:
@@ -124,6 +152,11 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
     shrink_status = "OPTIMAL"
     if partial:
         problem, hints, shrink_status = _shrink(problem)
+    elif problem.split_totals:
+        sized = _size_sessions(problem)
+        if sized is None:
+            return SearchResult(None, "INFEASIBLE")
+        problem, hints, shrink_status = sized
     built = build_model(problem)
     if built is None:
         return SearchResult(None, "INFEASIBLE")
@@ -136,35 +169,73 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
     if status == "INFEASIBLE":
         return SearchResult(None, "INFEASIBLE")
     slot_min = problem.settings.slot_min
-    blocks = [
-        Block(
-            item_id=chunk.item_id,
-            start=slot_start(solver.value(built.starts[i]), slot_min),
-            end=slot_start(solver.value(built.starts[i]) + chunk.size, slot_min),
-            id=chunk.block_id,
+    blocks = []
+    for i, chunk in enumerate(built.chunks):
+        size = solver.value(built.sizes[i])
+        if size == 0:
+            continue  # a splittable item's candidate session that isn't used
+        start = solver.value(built.starts[i])
+        blocks.append(
+            Block(
+                item_id=chunk.item_id,
+                start=slot_start(start, slot_min),
+                end=slot_start(start + size, slot_min),
+                id=chunk.block_id,
+            )
         )
-        for i, chunk in enumerate(built.chunks)
-    ]
     return SearchResult(blocks, "FEASIBLE" if shrink_status == "FEASIBLE" else status)
 
 
 def _shrink(problem: Problem) -> tuple[Problem, list[int], str]:
     """Stage 1 of a partial search: the problem with each chunk cut to the length that fits, each start, and the status.
 
-    Left-out chunks are dropped. Equal-length chunks of one item get their
-    starts in index order, which the full model's symmetry breaking requires.
+    Left-out chunks are dropped, and a splittable item's sessions become
+    ordinary chunks of the lengths chosen. Equal-length chunks of one item get
+    their starts in index order, which the full model's symmetry breaking
+    requires.
     """
     built = build_model(problem, partial=True)
     assert built is not None  # a partial model always exists
     solver, status = _run(built.model, problem.settings.work_limit, gap=0)
-    slot_min = problem.settings.slot_min
+    return (*_fixed_sizes(problem, built, solver), status)
 
+
+def _size_sessions(problem: Problem) -> tuple[Problem, list[int], str] | None:
+    """Stage A for a problem with splittable items: the problem with each session's length fixed, the starts, and the status.
+
+    The full model without its lowest tier (earlier in the frame) picks how
+    many sessions each splittable item gets and how long each is, exactly in
+    every other tier. Stage B, the ordinary fixed-size model, then places them
+    with the whole score, stage A's plan as its hint. Scored in one model, the
+    optional variable-length sessions kept CP-SAT from closing the gap on the
+    lowest tier: a real week with three splittable subtasks ran out its work
+    limit (8s) where fixed sessions took 1.8s. None if no arrangement fits.
+    """
+    built = build_model(problem, earliness=False)
+    if built is None:
+        return None
+    solver, status = _run(built.model, problem.settings.work_limit, gap=0)
+    if status == "INFEASIBLE":
+        return None
+    return (*_fixed_sizes(problem, built, solver), status)
+
+
+def _fixed_sizes(problem: Problem, built: BuiltModel, solver: cp_model.CpSolver) -> tuple[Problem, list[int]]:
+    """The problem with every chunk at the length `solver` chose, and the starts it chose.
+
+    Left-out chunks are dropped, and a splittable item's sessions become
+    ordinary chunks. Equal-length chunks of one item get their starts in index
+    order, which the full model's symmetry breaking requires.
+    """
+    slot_min = problem.settings.slot_min
     placed: list[tuple[Chunk, int]] = []
     for i, chunk in enumerate(built.chunks):
         size = solver.value(built.sizes[i])
         if size:
             item = problem.items[chunk.item_id]
-            resized = replace(chunk, size=size, candidates=start_candidates(item, size, slot_min))
+            resized = replace(
+                chunk, size=size, candidates=start_candidates(item, size, slot_min), min_size=None, previous_size=None
+            )
             placed.append((resized, solver.value(built.starts[i])))
     groups: dict[tuple[UUID, int], list[int]] = defaultdict(list)
     for k, (chunk, _) in enumerate(placed):
@@ -173,7 +244,7 @@ def _shrink(problem: Problem) -> tuple[Problem, list[int], str]:
     for members in groups.values():
         for k, start in zip(members, sorted(starts[k] for k in members)):
             starts[k] = start
-    return replace(problem, chunks=[chunk for chunk, _ in placed]), starts, status
+    return replace(problem, chunks=[chunk for chunk, _ in placed], split_totals={}), starts
 
 
 def _run(model: cp_model.CpModel, work_limit: float, gap: int) -> tuple[cp_model.CpSolver, str]:
@@ -194,8 +265,22 @@ def _run(model: cp_model.CpModel, work_limit: float, gap: int) -> tuple[cp_model
     return solver, solver.status_name(status)
 
 
-def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
-    """Variables, hard constraints and score for a problem, or None if a chunk has nowhere to go.
+@dataclass(slots=True)
+class _Vars:
+    """The variables of the chunks in a model, by chunk index."""
+
+    starts: list[cp_model.IntVar] = field(default_factory=list)
+    sizes: list[cp_model.LinearExprT] = field(default_factory=list)  # a variable, or the fixed size
+    present: list[cp_model.IntVar | None] = field(default_factory=list)  # None: always placed
+    days: list[dict[date, cp_model.IntVar]] = field(default_factory=list)
+    loads: list[dict[date, cp_model.LinearExprT]] = field(default_factory=list)  # slots on each day
+
+
+def build_model(problem: Problem, partial: bool = False, earliness: bool = True) -> BuiltModel | None:
+    """Variables, hard constraints and score for a problem, or None if some work has nowhere to go.
+
+    Without `earliness`, the score leaves out its lowest tier (stage A of a
+    problem with splittable items).
 
     A partial model (stage 1 of a partial search) is never None, since a
     chunk with no room is left out of it, and its only score is the slots
@@ -213,11 +298,14 @@ def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
 
     busy: list[Interval] = []
     kept_by_item: dict[UUID, list[Interval]] = defaultdict(list)
+    planned_by_item: dict[UUID, list[Interval]] = defaultdict(list)  # kept blocks still planned (locked, fixed)
     kept_days: dict[UUID, set[date]] = defaultdict(set)
     for block in problem.pinned:
         interval = (floor_slot(block.start, slot_min), ceil_slot(block.end, slot_min))
         busy.append(interval)
         kept_by_item[block.item_id].append(interval)
+        if block.status is BlockStatus.PLANNED:
+            planned_by_item[block.item_id].append(interval)
         if session_min(block) > 0:
             kept_days[block.item_id].add(local_day(interval[0]))
 
@@ -234,12 +322,12 @@ def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
             return False
         if any(b > start for dep in item.depends_on for _, b in kept_by_item[dep]):
             return False
-        if any(a < end for later in dependents[chunk.item_id] for a, _ in kept_by_item[later]):
+        if any(a < end for later in dependents[chunk.item_id] for a, _ in planned_by_item[later]):
             return False
         return not (item.one_block_per_day and local_day(start) in kept_days[chunk.item_id])
 
     def room(chunk: Chunk, start: int, cap: int) -> int:
-        """Partial: the most slots, up to `cap`, the chunk can hold from `start` around kept blocks."""
+        """The most slots, up to `cap`, the chunk can hold from `start` around kept blocks."""
         if not allowed(chunk, start, 1):
             return 0
         end = start + cap
@@ -247,56 +335,77 @@ def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
             if start < a < end:
                 end = a
         for later in dependents[chunk.item_id]:
-            for a, _ in kept_by_item[later]:
+            for a, _ in planned_by_item[later]:
                 end = min(end, max(a, start))
         return end - start
 
-    # Start slots per chunk. A partial model also knows the most slots each start can hold.
+    def sized(chunk: Chunk) -> bool:
+        """Whether the model picks this chunk's length: every chunk in a partial model, a splittable item's always."""
+        return partial or chunk.flexible
+
+    # Start slots per chunk. A chunk whose length is picked also knows the most slots each start can hold.
     domains: list[list[int]] = []
     caps: list[dict[int, int]] = []
-    if partial:
-        for chunk in chunks:
-            fit = shrink_caps(items[chunk.item_id], chunk.size, slot_min)
-            smallest = chunk.size if items[chunk.item_id].keep_length else 1
-            caps.append({s: r for s, cap in fit.items() if (r := room(chunk, s, cap)) >= smallest})
-        chunks = [chunk for chunk, cap in zip(chunks, caps) if cap]
-        caps = [cap for cap in caps if cap]
-        domains = [list(cap) for cap in caps]
-    else:
-        for chunk in chunks:
-            values = [s for s in chunk.candidates if allowed(chunk, s)]
-            if not values:
-                return None
-            domains.append(values)
+    for chunk in chunks:
+        item = items[chunk.item_id]
+        if sized(chunk):
+            if chunk.flexible:
+                smallest = chunk.min_size or 1
+                fit = shrink_caps(item, chunk.size, slot_min, smallest)
+            else:
+                smallest = chunk.size if item.keep_length else 1
+                fit = shrink_caps(item, chunk.size, slot_min)
+            cap = {s: r for s, c in fit.items() if (r := room(chunk, s, c)) >= smallest}
+            caps.append(cap)
+            domains.append(list(cap))
+        else:
+            caps.append({})
+            domains.append([s for s in chunk.candidates if allowed(chunk, s)])
+    kept_indexes = []
+    for i, chunk in enumerate(chunks):
+        if domains[i]:
+            kept_indexes.append(i)
+        elif not sized(chunk):
+            return None  # a fixed chunk with nowhere to go
+    chunks = [chunks[i] for i in kept_indexes]
+    domains = [domains[i] for i in kept_indexes]
+    caps = [caps[i] for i in kept_indexes]
+    if not partial and any(not any(c.item_id == item_id for c in chunks) for item_id in problem.split_totals):
+        return None  # a splittable item with no room for even one session
+    if not partial and _overloaded(chunks, domains, caps, problem.split_totals):
+        return None
 
     model = cp_model.CpModel()
-    starts: list[cp_model.IntVar] = []
-    sizes: list[cp_model.IntVar] = []  # partial only
-    present: list[cp_model.IntVar] = []  # partial only
+    v = _Vars()
     intervals: list[cp_model.IntervalVar] = []
-    day_vars: list[dict[date, cp_model.IntVar]] = []
-    loads: list[dict[date, cp_model.LinearExprT]] = []  # slots each chunk puts on each day
 
     for i, chunk in enumerate(chunks):
         values = domains[i]
+        item = items[chunk.item_id]
         start = model.new_int_var_from_domain(cp_model.Domain.from_values(values), f"start_{i}")
-        starts.append(start)
-        if partial:
-            # Don't shorten sessions: the size is all or nothing.
-            whole = [0, chunk.size] if items[chunk.item_id].keep_length else list(range(chunk.size + 1))
-            size = model.new_int_var_from_domain(cp_model.Domain.from_values(whole), f"size_{i}")
+        v.starts.append(start)
+        if sized(chunk):
+            if chunk.flexible:
+                lengths = [0, *range(chunk.min_size or 1, chunk.size + 1)]
+            elif item.keep_length:
+                lengths = [0, chunk.size]  # don't shorten sessions: the size is all or nothing
+            else:
+                lengths = list(range(chunk.size + 1))
+            size = model.new_int_var_from_domain(cp_model.Domain.from_values(lengths), f"size_{i}")
             cap = model.new_int_var(1, chunk.size, f"cap_{i}")
             model.add_allowed_assignments([start, cap], list(caps[i].items()))
             model.add(size <= cap)
             is_present = model.new_bool_var(f"present_{i}")
             model.add(size >= 1).only_enforce_if(is_present)
             model.add(size == 0).only_enforce_if(~is_present)
-            sizes.append(size)
-            present.append(is_present)
             end = model.new_int_var(min(values), max(values) + chunk.size, f"end_{i}")
             intervals.append(model.new_optional_interval_var(start, size, end, is_present, f"block_{i}"))
+            v.sizes.append(size)
+            v.present.append(is_present)
         else:
             intervals.append(model.new_fixed_size_interval_var(start, chunk.size, f"block_{i}"))
+            v.sizes.append(chunk.size)
+            v.present.append(None)
 
         by_day: dict[date, list[int]] = defaultdict(list)
         for s in values:
@@ -309,27 +418,25 @@ def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
             ).only_enforce_if(on_day)
             days[day] = on_day
         day_load: dict[date, cp_model.LinearExprT] = {}
-        if partial:
-            model.add(sum(days.values()) == present[i])  # a left-out chunk is on no day
+        present = v.present[i]
+        if present is not None:
+            model.add(sum(days.values()) == present)  # a left-out chunk is on no day
             for day, on_day in days.items():
                 on_day_size = model.new_int_var(0, chunk.size, f"chunk_{i}_size_on_{day}")
                 model.add(on_day_size <= chunk.size * on_day)
                 day_load[day] = on_day_size
-            model.add(sum(day_load.values()) == sizes[i])
+            model.add(sum(day_load.values()) == v.sizes[i])
         else:
             model.add_exactly_one(days.values())
             day_load = {day: chunk.size * on_day for day, on_day in days.items()}
-        day_vars.append(days)
-        loads.append(day_load)
+        v.days.append(days)
+        v.loads.append(day_load)
 
     model.add_no_overlap(intervals)
 
-    def length(j: int) -> cp_model.LinearExprT:
-        return sizes[j] if partial else chunks[j].size
-
     def when_present(*indexes: int) -> list[cp_model.IntVar]:
         """Enforcement literals: a constraint between chunks holds only if all of them are placed."""
-        return [present[k] for k in indexes] if partial else []
+        return [p for k in indexes if (p := v.present[k]) is not None]
 
     chunks_of: dict[UUID, list[int]] = defaultdict(list)
     for i, chunk in enumerate(chunks):
@@ -341,25 +448,42 @@ def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
         for dep in item.depends_on:
             for i in mine:
                 for j in chunks_of.get(dep, []):
-                    model.add(starts[i] >= starts[j] + length(j)).only_enforce_if(when_present(i, j))
-        # Symmetry breaking: equal-size chunks of one item start in index order
-        # (and in a partial model, an earlier one is placed if a later one is).
+                    model.add(v.starts[i] >= v.starts[j] + v.sizes[j]).only_enforce_if(when_present(i, j))
+        # Symmetry breaking: equal-size chunks of one item (and a splittable item's candidate
+        # sessions, which all share one size range) start in index order, and when chunks can be
+        # left out, an earlier one is placed if a later one is.
         for i, j in zip(mine, mine[1:]):
             if chunks[i].size == chunks[j].size:
-                model.add(starts[i] < starts[j]).only_enforce_if(when_present(i, j))
-                if partial:
-                    model.add_implication(present[j], present[i])
+                model.add(v.starts[i] < v.starts[j]).only_enforce_if(when_present(i, j))
+                p_i, p_j = v.present[i], v.present[j]
+                if p_i is not None and p_j is not None:
+                    model.add_implication(p_j, p_i)
         if item.one_block_per_day:
-            for day in {d for i in mine for d in day_vars[i]}:
-                model.add_at_most_one(day_vars[i][day] for i in mine if day in day_vars[i])
+            for day in {d for i in mine for d in v.days[i]}:
+                model.add_at_most_one(v.days[i][day] for i in mine if day in v.days[i])
+
+    # A splittable item's sessions hold its remaining work: all of it, or in a partial model at most all.
+    for item_id, total in problem.split_totals.items():
+        mine = [i for i in chunks_of.get(item_id, []) if chunks[i].flexible]
+        if not mine:
+            continue  # partial only: no room for any of it
+        placed_total = sum(v.sizes[i] for i in mine)
+        if partial:
+            model.add(placed_total <= total)
+        else:
+            model.add(placed_total == total)
+            for i in mine[: -(-total // chunks[mine[0]].size)]:
+                present = v.present[i]
+                assert present is not None
+                model.add(present == 1)  # at least the fewest sessions that can hold it
 
     # Daily limits: placed minutes on a day fit in what kept blocks leave free.
     # If kept blocks alone are over, nothing more goes there (not infeasible).
     kept_min = kept_minutes_by_day(problem.pinned, settings.timezone)
-    for day in {d for vars_ in day_vars for d in vars_}:
+    for day in {d for vars_ in v.days for d in vars_}:
         limit = day_limit_min(problem.daily_limits, day)
         if limit is not None:
-            placed = sum(load[day] for load in loads if day in load)
+            placed = sum(load[day] for load in v.loads if day in load)
             model.add(slot_min * placed <= max(0, limit - kept_min[day]))
 
     if partial:
@@ -370,42 +494,94 @@ def build_model(problem: Problem, partial: bool = False) -> BuiltModel | None:
         for i, chunk in enumerate(chunks):
             if chunk.previous_start is None:
                 continue
-            model.add_hint(starts[i], chunk.previous_start)
-            model.add_hint(sizes[i], chunk.size)
+            old_size = chunk.previous_size if chunk.flexible else chunk.size
+            model.add_hint(v.starts[i], chunk.previous_start)
+            if old_size is not None:
+                model.add_hint(v.sizes[i], old_size)
             stays = model.new_bool_var(f"stays_{i}")
-            model.add(starts[i] == chunk.previous_start).only_enforce_if(stays)
-            model.add(sizes[i] == chunk.size).only_enforce_if(stays)
+            model.add(v.starts[i] == chunk.previous_start).only_enforce_if(stays)
+            model.add(v.sizes[i] == (old_size or 0)).only_enforce_if(stays)
             moved.append(1 - stays)
-        unplaced = sum(chunk.size - size for chunk, size in zip(chunks, sizes))
-        model.minimize((len(moved) + 1) * unplaced + sum(moved))
-        return BuiltModel(model, starts, 0, chunks, sizes)
-    slack = _add_score(model, problem, starts, day_vars, chunks_of, busy, local_day)
-    return BuiltModel(model, starts, slack, chunks)
+        unplaced: list[cp_model.LinearExprT] = [
+            chunk.size - v.sizes[i] for i, chunk in enumerate(chunks) if not chunk.flexible
+        ]
+        for item_id, total in problem.split_totals.items():
+            unplaced.append(total - sum(v.sizes[i] for i in chunks_of.get(item_id, []) if chunks[i].flexible))
+        # Then, on a tie, fewest sessions of splittable items, so an hour that fits isn't two halves.
+        sessions = [p for chunk, p in zip(chunks, v.present) if chunk.flexible and p is not None]
+        w_moved = len(sessions) + 1
+        w_unplaced = (len(moved) + 1) * w_moved
+        model.minimize(w_unplaced * sum(unplaced) + w_moved * sum(moved) + sum(sessions))
+        return BuiltModel(model, v.starts, 0, chunks, v.sizes)
+    slack = _add_score(model, problem, chunks, v, chunks_of, busy, local_day, earliness)
+    return BuiltModel(model, v.starts, slack, chunks, v.sizes)
+
+
+def _overloaded(
+    chunks: list[Chunk], domains: list[list[int]], caps: list[dict[int, int]], split_totals: dict[UUID, int]
+) -> bool:
+    """Whether some work can't fit before its last slot, by counting slots alone (no search).
+
+    Each piece of work (a fixed chunk, or a splittable item's whole total) may
+    only use the free slots its starts reach. Taken in order of the last slot
+    each can use, the work so far must fit in the union of the slots it can
+    use. Failing that proves the full model infeasible. This matters for
+    splittable items: their sessions are optional with variable lengths, so
+    CP-SAT's own overlap reasoning counts them as 0 slots until placed, and on
+    an overfull week it can run out its work limit without proving anything.
+    """
+    regions: dict[UUID | int, set[int]] = {}
+    demand: dict[UUID | int, int] = {}
+    for i, chunk in enumerate(chunks):
+        key: UUID | int = chunk.item_id if chunk.flexible else i
+        reach = regions.setdefault(key, set())
+        for s in domains[i]:
+            reach.update(range(s, s + (caps[i][s] if caps[i] else chunk.size)))
+        demand[key] = split_totals[chunk.item_id] if chunk.flexible else chunk.size
+    used: set[int] = set()
+    needed = 0
+    for key in sorted(regions, key=lambda k: max(regions[k], default=0)):
+        used |= regions[key]
+        needed += demand[key]
+        if needed > len(used):
+            return True
+    return False
 
 
 def _add_score(
     model: cp_model.CpModel,
     problem: Problem,
-    starts: list[cp_model.IntVar],
-    day_vars: list[dict[date, cp_model.IntVar]],
+    chunks: list[Chunk],
+    v: _Vars,
     chunks_of: dict[UUID, list[int]],
     busy: list[Interval],
     local_day: Callable[[int], date],
+    earliness: bool = True,
 ) -> int:
-    """Add the six score terms, minimize them in priority order, and return the slack in slots."""
-    chunks = problem.chunks
+    """Add the seven score terms (six without `earliness`), minimize them in priority order, and return the slack in slots."""
     slot_min = problem.settings.slot_min
     zone = ZoneInfo(problem.settings.timezone)
 
-    # 1. Stability: a chunk is "moved" unless it starts where its old block did.
-    moved = []
+    # 1. Stability: a chunk is "moved" unless it starts where its old block did (and a
+    #    splittable item's session keeps its old length too, and stays placed).
+    moved: list[cp_model.LinearExprT] = []
     for i, chunk in enumerate(chunks):
         if chunk.previous_start is None:
             continue
-        model.add_hint(starts[i], chunk.previous_start)
-        is_moved = model.new_bool_var(f"moved_{i}")
-        model.add(starts[i] == chunk.previous_start).only_enforce_if(~is_moved)
-        moved.append(is_moved)
+        model.add_hint(v.starts[i], chunk.previous_start)
+        present = v.present[i]
+        if present is None:
+            is_moved = model.new_bool_var(f"moved_{i}")
+            model.add(v.starts[i] == chunk.previous_start).only_enforce_if(~is_moved)
+            moved.append(is_moved)
+            continue
+        if chunk.previous_size is not None:
+            model.add_hint(v.sizes[i], chunk.previous_size)
+        stays = model.new_bool_var(f"stays_{i}")
+        model.add(v.starts[i] == chunk.previous_start).only_enforce_if(stays)
+        model.add(v.sizes[i] == (chunk.previous_size or 0)).only_enforce_if(stays)
+        model.add_implication(stays, present)
+        moved.append(1 - stays)
 
     # 2. Spread: per item and day, new blocks beyond the first. A day that already
     #    has a kept block of the item makes every new block there an extra; the
@@ -418,8 +594,8 @@ def _add_score(
     for item_id, mine in chunks_of.items():
         if problem.items[item_id].one_block_per_day:
             continue  # already at most one per day
-        for day in {d for i in mine for d in day_vars[i]}:
-            on_day = [day_vars[i][day] for i in mine if day in day_vars[i]]
+        for day in {d for i in mine for d in v.days[i]}:
+            on_day = [v.days[i][day] for i in mine if day in v.days[i]]
             free = 0 if kept_count[(item_id, day)] else 1  # new blocks allowed before one is extra
             if len(on_day) <= free:
                 continue
@@ -428,20 +604,23 @@ def _add_score(
             extras.append(extra)
 
     # 3. Preferences: weighted soft constraints.
-    times, max_times = _time_preference_penalties(model, problem, starts)
-    rests, max_rests = _rest_penalties(model, problem, day_vars, chunks_of)
+    times, max_times = _time_preference_penalties(model, problem, chunks, v)
+    rests, max_rests = _rest_penalties(model, problem, chunks, v.days, chunks_of)
     preferences, max_preferences = times + rests, max_times + max_rests
 
-    # 4. Earlier week: a chunk on day d costs its size times d's week number,
-    #    counted from the Monday of the earliest day any chunk could start on.
-    #    Linear in the day booleans, like spread and balance.
-    later, max_later = _later_week_penalty(chunks, day_vars)
+    # 4. Earlier week: a chunk's slots on day d cost d's week number, counted from
+    #    the Monday of the earliest day any chunk could start on. Linear in the
+    #    per-day loads, like balance. Every day of that first week costs nothing.
+    later, max_later = _later_week_penalty(chunks, v.days, v.loads)
 
-    # 5. Balance: the fullest day, in thousandths of that day's work-frame minutes.
+    # 5. Fewer sessions: candidate sessions of splittable items that are placed.
+    sessions = [p for chunk, p in zip(chunks, v.present) if chunk.flexible and p is not None]
+
+    # 6. Balance: the fullest day, in thousandths of that day's work-frame minutes.
     #    "fullest >= load / capacity" is a division, but capacity is a constant per
     #    day, so it multiplies out to the linear "fullest * capacity >= 1000 * load".
     #    Days with no work-frame time have no capacity and are left out.
-    days = {d for vars_ in day_vars for d in vars_}
+    days = {d for vars_ in v.days for d in vars_}
     kept_load: dict[date, int] = defaultdict(int)
     for a, b in busy:
         kept_load[local_day(a)] += b - a
@@ -453,16 +632,17 @@ def _add_score(
     for day in days:
         if capacity[day] == 0:
             continue
-        load = sum(chunks[i].size * vars_[day] for i, vars_ in enumerate(day_vars) if day in vars_)
+        load = sum(loads[day] for loads in v.loads if day in loads)
         model.add(fullest * capacity[day] >= 1000 * slot_min * (load + kept_load[day]))
 
-    # 6. Earlier in the frame: slots from the start of the work-frame occurrence
+    # 7. Earlier in the frame: slots from the start of the work-frame occurrence
     #    holding each start, so a 12pm to 2am frame prefers 12pm over 12am. The
     #    whole occurrence counts, even the part before the planning week, and a
     #    start outside every frame counts from the start of its item window.
     #    The anchor changes from frame to frame, so "start minus anchor" is not
-    #    linear; a table constraint lists the allowed (start, offset) pairs.
-    all_starts = [s for c in chunks for s in c.candidates]
+    #    linear; a table constraint lists the allowed (start, offset) pairs. A
+    #    candidate session that isn't placed counts nothing.
+    all_starts = [s for c in chunks for s in c.candidates] if earliness else []
     frames: list[Interval] = []
     if all_starts:
         first, last = local_day(min(all_starts)), local_day(max(all_starts))
@@ -472,26 +652,35 @@ def _add_score(
         )
     offsets = []
     max_offset_total = 0
-    for i, chunk in enumerate(chunks):
+    for i, chunk in enumerate(chunks if earliness else []):
         own = _spans(problem.items[chunk.item_id].windows, slot_min)
         pairs = [(s, s - _anchor_of(s, frames, own)) for s in chunk.candidates]
         max_offset = max(o for _, o in pairs)
         max_offset_total += max_offset
         offset = model.new_int_var(0, max_offset, f"offset_{i}")
-        model.add_allowed_assignments([starts[i], offset], pairs)
-        offsets.append(offset)
+        model.add_allowed_assignments([v.starts[i], offset], pairs)
+        present = v.present[i]
+        if present is None:
+            offsets.append(offset)
+            continue
+        counted = model.new_int_var(0, max_offset, f"counted_offset_{i}")
+        model.add(counted == offset).only_enforce_if(present)
+        model.add(counted == 0).only_enforce_if(~present)
+        offsets.append(counted)
 
-    # Only blocks with a choice of start can come out later than optimal.
+    # Only blocks with a choice of start can come out later than optimal. Without the
+    # earliness tier there is nothing to be slack about: every tier is solved exactly.
     flexible = sum(1 for chunk in chunks if len(chunk.candidates) > 1)
-    slack = flexible * problem.settings.earliness_slack_min // slot_min
-    w_offset, w_balance, w_later, w_preferences, w_spread, w_stability = tier_weights(
-        [max_offset_total, max_fullest, max_later, max_preferences, len(chunks), len(moved)], slack
+    slack = flexible * problem.settings.earliness_slack_min // slot_min if earliness else 0
+    w_offset, w_balance, w_sessions, w_later, w_preferences, w_spread, w_stability = tier_weights(
+        [max_offset_total, max_fullest, len(sessions), max_later, max_preferences, len(chunks), len(moved)], slack
     )
     model.minimize(
         w_stability * sum(moved)
         + w_spread * sum(extras)
         + w_preferences * preferences
         + w_later * later
+        + w_sessions * sum(sessions)
         + w_balance * fullest
         + w_offset * sum(offsets)
     )
@@ -516,12 +705,14 @@ def tier_weights(max_totals: list[int], slack: int) -> list[int]:
 
 
 def _time_preference_penalties(
-    model: cp_model.CpModel, problem: Problem, starts: list[cp_model.IntVar]
+    model: cp_model.CpModel, problem: Problem, chunks: list[Chunk], v: _Vars
 ) -> tuple[cp_model.LinearExprT, int]:
     """Sum of each chunk's preference penalty, and the most it can add up to.
 
-    A chunk's penalty depends only on its start, so like the offsets it is a
-    table of (start, penalty) pairs worked out ahead of time.
+    A chunk's penalty depends only on its start (and, when its length is
+    chosen, its length), so like the offsets it is a table of (start,
+    penalty) or (start, length, penalty) rows worked out ahead of time. A
+    length of 0 (left out) costs nothing.
     """
     slot_min = problem.settings.slot_min
     inside = [
@@ -530,26 +721,37 @@ def _time_preference_penalties(
     ]
     penalties: list[cp_model.IntVar] = []
     bound = 0
-    for i, chunk in enumerate(problem.chunks):
+    for i, chunk in enumerate(chunks):
         item = problem.items[chunk.item_id]
         mine = [(p, inside[k]) for k, p in enumerate(problem.preferences) if p.target.matches(item)]
         if not mine:
             continue
-        pairs = [(s, _preference_cost(s, chunk.size, mine)) for s in chunk.candidates]
-        top = max(cost for _, cost in pairs)
-        if top == 0:
-            continue
-        penalty = model.new_int_var(0, top, f"preference_{i}")
-        model.add_allowed_assignments([starts[i], penalty], pairs)
+        if v.present[i] is None:
+            pairs = [(s, _preference_cost(s, chunk.size, mine)) for s in chunk.candidates]
+            top = max(cost for _, cost in pairs)
+            if top == 0:
+                continue
+            penalty = model.new_int_var(0, top, f"preference_{i}")
+            model.add_allowed_assignments([v.starts[i], penalty], pairs)
+        else:
+            lengths = range(chunk.size + 1)
+            rows = [(s, n, _preference_cost(s, n, mine)) for s in chunk.candidates for n in lengths]
+            top = max(cost for _, _, cost in rows)
+            if top == 0:
+                continue
+            penalty = model.new_int_var(0, top, f"preference_{i}")
+            model.add_allowed_assignments([v.starts[i], v.sizes[i], penalty], rows)
         penalties.append(penalty)
         bound += top
     return sum(penalties), bound
 
 
 def _later_week_penalty(
-    chunks: list[Chunk], day_vars: list[dict[date, cp_model.IntVar]]
+    chunks: list[Chunk],
+    day_vars: list[dict[date, cp_model.IntVar]],
+    loads: list[dict[date, cp_model.LinearExprT]],
 ) -> tuple[cp_model.LinearExprT, int]:
-    """Sum of size * week number over chunks' start days, and the most it can add up to."""
+    """Sum of slots times week number over chunks' start days, and the most it can add up to."""
     all_days = [day for vars_ in day_vars for day in vars_]
     if not all_days:
         return 0, 0
@@ -557,16 +759,17 @@ def _later_week_penalty(
     monday = first - timedelta(days=first.weekday())
     terms: list[cp_model.LinearExprT] = []
     bound = 0
-    for chunk, vars_ in zip(chunks, day_vars):
-        costs = {day: (day - monday).days // 7 * chunk.size for day in vars_}
-        terms += [cost * vars_[day] for day, cost in costs.items() if cost]
-        bound += max(costs.values(), default=0)
+    for chunk, load in zip(chunks, loads):
+        weeks = {day: (day - monday).days // 7 for day in load}
+        terms += [week * load[day] for day, week in weeks.items() if week]
+        bound += max(weeks.values(), default=0) * chunk.size
     return sum(terms), bound
 
 
 def _rest_penalties(
     model: cp_model.CpModel,
     problem: Problem,
+    chunks: list[Chunk],
     day_vars: list[dict[date, cp_model.IntVar]],
     chunks_of: dict[UUID, list[int]],
 ) -> tuple[cp_model.LinearExprT, int]:
@@ -576,11 +779,17 @@ def _rest_penalties(
     close, "chunk i on day d and chunk j on day e" implies the boolean, written
     as the clause (not d) or (not e) or too_close. Minimizing keeps the boolean
     false unless some close pair really happens. A kept session is a fixed day.
+    A splittable item's session counts at its shortest length, since its
+    length isn't known ahead of time (and one left out is on no day).
     """
     zone = ZoneInfo(problem.settings.timezone)
     slot_min = problem.settings.slot_min
     terms: list[cp_model.LinearExprT] = []
     bound = 0
+
+    def nominal(chunk: Chunk) -> int:
+        return chunk.min_size if chunk.min_size is not None else chunk.size
+
     for r, rest in enumerate(problem.rests):
         for item_id, mine in chunks_of.items():
             if not rest.target.matches(problem.items[item_id]):
@@ -591,8 +800,8 @@ def _rest_penalties(
                 if b.item_id == item_id and session_min(b) > 0
             ]
             for a, i in enumerate(mine):
-                size_i = problem.chunks[i].size
-                others = [(day_vars[j], problem.chunks[j].size) for j in mine[a + 1 :]]
+                size_i = nominal(chunks[i])
+                others = [(day_vars[j], nominal(chunks[j])) for j in mine[a + 1 :]]
                 others += [({day: None}, size) for day, size in kept]
                 for days_j, size_j in others:
                     close = [

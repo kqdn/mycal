@@ -384,3 +384,96 @@ def test_a_later_week_is_outside_the_gap() -> None:
     read = task("Read", 60, [window(16, 9, 17), window(23, 9, 17)])
     penalty, slack = forced_penalty([read], (read, at(23, 9)), [EVERY_DAY])
     assert penalty > slack
+
+
+# Splittable items: the solver picks how many sessions and how long each is.
+
+
+def split_task(title: str, minutes: int, windows: list[Window], shortest: int = 30, longest: int = 120, **fields) -> Item:  # type: ignore[no-untyped-def]
+    return task(title, minutes, windows, min_chunk_min=shortest, max_chunk_min=longest, **fields)
+
+
+def test_one_whole_session_on_wednesday_beats_monday_gaps() -> None:
+    # Monday has only a 30m and a 1h gap; Wednesday has a free 2h. Due Friday. The earlier week
+    # can't tell Monday from Wednesday (both in the first week), so fewer sessions decides.
+    essay = split_task(
+        "Essay", 120, [window(16, 9, 9.5), window(16, 10, 11), window(18, 9, 11)], deadline=at(20, 17)
+    )
+    weekdays = WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(17), LA)
+    assert spans(run([essay], frames=[weekdays])) == [(at(18, 9), at(18, 11))]
+
+
+def test_two_sessions_this_week_beat_one_next_week() -> None:
+    # This week has 1h on Monday and 1h on Tuesday; next Wednesday has a free 2h. The earlier week
+    # ranks above fewer sessions, so the work is split to stay in this week.
+    essay = split_task("Essay", 120, [window(16, 9, 10), window(17, 9, 10), window(25, 9, 11)], deadline=at(27, 17))
+    assert spans(run([essay], frames=[EVERY_DAY])) == [(at(16, 9), at(16, 10)), (at(17, 9), at(17, 10))]
+
+
+def test_one_session_beats_a_more_even_week() -> None:
+    # Balance alone would put 1h on each day; fewer sessions ranks above it.
+    essay = split_task("Essay", 120, [window(16, 9, 17), window(17, 9, 17)])
+    assert [b.end - b.start for b in run([essay]).blocks] == [timedelta(hours=2)]
+
+
+def test_work_is_split_when_no_single_gap_holds_it() -> None:
+    essay = split_task("Essay", 120, [window(16, 9, 10), window(17, 9, 10)])
+    assert spans(run([essay])) == [(at(16, 9), at(16, 10)), (at(17, 9), at(17, 10))]
+
+
+def test_sessions_are_never_longer_than_the_longest() -> None:
+    essay = split_task("Essay", 180, [window(16, 9, 17)], longest=60)
+    assert [b.end - b.start for b in run([essay]).blocks] == [timedelta(hours=1)] * 3
+
+
+def test_a_split_plan_stays_put_when_planned_again() -> None:
+    essay = split_task("Essay", 150, [window(16, 9, 10), window(16, 13, 14.5), window(17, 9, 17)])
+    first = run([essay])
+    again = run([essay], first.blocks)
+    assert [(b.id, b.start, b.end) for b in again.blocks] == [(b.id, b.start, b.end) for b in first.blocks]
+
+
+def test_a_split_plan_is_the_same_every_time() -> None:
+    essay = split_task("Essay", 210, [window(16, 9, 10.5), window(16, 13, 14), window(17, 9, 11)])
+    assert spans(run([essay])) == spans(run([essay]))
+
+
+def test_a_splittable_item_follows_its_time_preference() -> None:
+    essay = split_task("Essay", 120, [window(16, 9, 17)], longest=60)
+    afternoon = preference([window(16, 14, 17)], [essay])
+    result = run([essay], constraints=[afternoon])
+    assert all(b.start >= at(16, 14) for b in result.blocks)
+
+
+def test_an_overfull_week_of_splittable_work_is_known_infeasible_without_searching() -> None:
+    # 12h of essays due Monday 5pm, with Monday's 8h free: the slot count alone shows it can't fit.
+    essays = [split_task(f"Essay {n}", 240, [window(16, 9, 17)], deadline=at(16, 17)) for n in range(3)]
+    problem = build_problem(essays, [], [], CP_SAT, [MON_TUE])
+    assert build_model(problem) is None
+    result = solve(essays, [], [MON_TUE], [], CP_SAT)
+    assert not result.feasible
+    assert sum(u.minutes for u in result.unplaced) == 240
+    assert sum((b.end - b.start) // timedelta(minutes=1) for b in result.blocks) == 480
+
+
+def test_the_slot_count_never_refuses_work_that_fits() -> None:
+    essays = [split_task(f"Essay {n}", 160 if n == 0 else 150, [window(16, 9, 17)], deadline=at(16, 17)) for n in range(3)]
+    assert build_model(build_problem(essays, [], [], CP_SAT, [MON_TUE])) is not None
+
+
+def test_a_full_solve_that_runs_out_of_work_falls_back_to_a_partial_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mycal import cp_sat as engine
+
+    real = engine.search
+
+    def stuck(problem, partial=False):  # type: ignore[no-untyped-def]
+        if not partial:
+            raise RuntimeError("CP-SAT found no arrangement within work_limit")
+        return real(problem, partial)
+
+    monkeypatch.setitem(__import__("mycal.solve", fromlist=["ENGINES"]).ENGINES, "cp_sat", stuck)
+    essay = split_task("Essay", 120, [window(16, 9, 17)])
+    result = solve([essay], [], [MON_TUE], [], CP_SAT)
+    assert result.feasible and sum((b.end - b.start) // timedelta(minutes=1) for b in result.blocks) == 120
+    with pytest.raises(RuntimeError):
+        solve([essay], [], [MON_TUE], [], CP_SAT, partial=False)

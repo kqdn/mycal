@@ -12,6 +12,14 @@ of it (its previous start, then the earliest, on a tie), shrinking from the
 end, or is left out. That is a
 best effort; finding the plan that leaves out the least would take a full
 branch-and-bound search.
+
+A splittable item doesn't get its sessions chosen here: its work is split
+into the fewest near-equal sessions of at most its longest (fixed_split), as
+with max_chunk_min, and no other split is tried. A greedy partial pass never
+shortens such a session below its shortest.
+
+A dependency holds against placed work and planned kept blocks. A dependent's
+work already done (out of order) doesn't push its prerequisite's work before it.
 """
 
 from __future__ import annotations
@@ -23,13 +31,14 @@ from functools import cache
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from mycal.model import Block
+from mycal.model import Block, BlockStatus
 from mycal.problem import (
     Chunk,
     Problem,
     SearchResult,
     ceil_slot,
     day_limit_min,
+    fixed_split,
     floor_slot,
     kept_minutes_by_day,
     session_min,
@@ -45,6 +54,7 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
 
     With `partial`, return the greedy partial plan (PARTIAL) instead.
     """
+    problem = fixed_split(problem)
     chunks = problem.chunks
     items = problem.items
     slot_min = problem.settings.slot_min
@@ -56,11 +66,14 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
 
     busy: list[Interval] = []
     kept_by_item: dict[UUID, list[Interval]] = defaultdict(list)
+    planned_by_item: dict[UUID, list[Interval]] = defaultdict(list)  # kept blocks still planned (locked, fixed)
     kept_days: dict[UUID, set[date]] = defaultdict(set)
     for block in problem.pinned:
         interval = (floor_slot(block.start, slot_min), ceil_slot(block.end, slot_min))
         busy.append(interval)
         kept_by_item[block.item_id].append(interval)
+        if block.status is BlockStatus.PLANNED:
+            planned_by_item[block.item_id].append(interval)
         if session_min(block) > 0:
             kept_days[block.item_id].add(local_day(interval[0]))
 
@@ -76,9 +89,9 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
     def size_of(j: int) -> int:
         return shrunk.get(j, chunks[j].size)
 
-    def intervals_of(item_id: UUID) -> list[Interval]:
+    def intervals_of(item_id: UUID, kept: dict[UUID, list[Interval]]) -> list[Interval]:
         own = [(s, s + size_of(j)) for j, s in placed.items() if chunks[j].item_id == item_id]
-        return kept_by_item[item_id] + own
+        return kept[item_id] + own
 
     def fits(i: int, start: int, size: int | None = None) -> bool:
         """Whether chunk i fits at `start`, at full size or (partial only) at `size` slots."""
@@ -102,12 +115,13 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
             if not partial and other.item_id == chunk.item_id and other.size == chunk.size and (j < i) != (s < start):
                 return False
 
-        # Dependencies, checked both ways since chunks are placed in any order.
+        # Dependencies, checked both ways since chunks are placed in any order. A dependent's
+        # finished work (done out of order) doesn't hold this one back; its planned blocks do.
         for dep in item.depends_on:
-            if any(b > start for _, b in intervals_of(dep)):
+            if any(b > start for _, b in intervals_of(dep, kept_by_item)):
                 return False
         for later in dependents[chunk.item_id]:
-            if any(a < end for a, _ in intervals_of(later)):
+            if any(a < end for a, _ in intervals_of(later, planned_by_item)):
                 return False
 
         if item.one_block_per_day:
@@ -155,8 +169,13 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
 
         for i in sorted(order, key=rank):
             chunk = chunks[i]
-            caps = shrink_caps(items[chunk.item_id], chunk.size, slot_min)
-            smallest = chunk.size if items[chunk.item_id].keep_length else 1
+            item = items[chunk.item_id]
+            if item.splittable:
+                smallest = min(chunk.size, -(-(item.min_chunk_min or 0) // slot_min))
+                caps = shrink_caps(item, chunk.size, slot_min, smallest)
+            else:
+                caps = shrink_caps(item, chunk.size, slot_min)
+                smallest = chunk.size if item.keep_length else 1
             best: tuple[int, int] | None = None  # (start, size)
             for start in _value_order(chunk, tuple(caps)):
                 for size in range(caps[start], max(best[1] if best else 0, smallest - 1), -1):
