@@ -155,16 +155,25 @@ def test_finishing_is_only_for_a_subtask_and_with_yes(client: TestClient, clock:
 
 
 def test_undo_puts_back_exactly_what_a_check_off_changed(client: TestClient, clock: Clock) -> None:
-    before = set_up(client)
-    first, *rest = blocks_of(before, "Build")
+    planned = set_up(client)
+    first, *rest = blocks_of(planned, "Build")
     clock.moment = when(first["end"])
+    [design] = blocks_of(planned, "Design")  # answered, so the 4-hour rule leaves the plan alone
+    ok(client.post(f"/api/blocks/{design['id']}/check-in?week={WEEK}", json={"answer": "yes"}))
+    before = week(client)
     ok(client.post(f"/api/blocks/{first['id']}/check-in?week={WEEK}", json={"answer": "yes", "finish": True}))
+
+    finished = subtask_named(client, "Build")
+    assert finished["completed_at"] is not None and blocks_of(week(client), "Build")[1:] == []
 
     shown = ok(client.post(f"/api/undo?week={WEEK}"))
 
-    assert spans(shown) == spans(before)
+    assert spans(shown) == spans(before)  # the deleted sessions are back, same ids, same slots
+    assert [b["id"] for b in blocks_of(shown, "Build")] == [b["id"] for b in [first, *rest]]
     assert [b["status"] for b in blocks_of(shown, "Build")] == ["planned"] * (1 + len(rest))
-    assert not subtask_named(client, "Build")["done"]
+    line = subtask_named(client, "Build")
+    assert (line["completed_at"], line["done"]) == (None, False)
+    assert [c["block_id"] for c in ok(client.get("/api/check-ins"))] == [first["id"]]  # its check-in asks again
     assert client.post(f"/api/undo?week={WEEK}").status_code == 409  # only once
 
 
