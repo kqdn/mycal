@@ -45,7 +45,7 @@ export function CheckInBanner({
             </div>
             <button
               type="button"
-              className="secondary-button"
+              className="secondary-button check-in-button"
               disabled={blocked !== null}
               title={blocked ?? undefined}
               onClick={() => onCheckIn(checkIn)}

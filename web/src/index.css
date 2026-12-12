@@ -227,6 +227,17 @@ a.tab {
   border-top: 1px solid var(--attention-ring);
 }
 
+/* The title and time take the room left and wrap; the button keeps its size, so every row's matches. */
+.check-in-row .row-text {
+  flex: 1 1 auto;
+}
+
+.check-in-button {
+  flex: none;
+  align-self: center;
+  white-space: nowrap;
+}
+
 .check-in-session {
   display: flex;
   flex-direction: column;
