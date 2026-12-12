@@ -66,6 +66,7 @@ def test_item_round_trips_every_field(conn: store.Connection) -> None:
         catch_up_of=uuid4(),
         series_id=uuid4(),
         occurrence_date=date(2026, 11, 16),
+        completed_at=datetime(2026, 11, 20, 18, tzinfo=UTC),
     )
     store.put_item(conn, full)
     assert store.get_item(conn, full.id) == full
@@ -87,6 +88,49 @@ def test_migration_010_makes_subtasks_with_a_longest_session_splittable(conn: st
     assert store.get_item(conn, short.id).min_chunk_min == 20  # never past the longest
     assert store.get_item(conn, whole.id).min_chunk_min is None
     assert store.get_item(conn, gym.id).min_chunk_min is None
+
+
+def test_migration_011_marks_subtasks_whose_sessions_hold_all_their_work_done(conn: store.Connection) -> None:
+    project = item("Project 3", FlexPreset.PROJECT, preset_params={})
+    finished = item("Design", FlexPreset.BEFORE_DEADLINE, preset_params={}, parent_id=project.id, estimate_min=90)
+    halfway = item("Build", FlexPreset.BEFORE_DEADLINE, preset_params={}, parent_id=project.id, estimate_min=120)
+    lone = item("Read", FlexPreset.BEFORE_DEADLINE, preset_params={}, estimate_min=60)  # not a subtask
+    for each in (project, finished, halfway, lone):
+        store.put_item(conn, each)
+    first, last = datetime(2026, 11, 16, 18, tzinfo=UTC), datetime(2026, 11, 17, 18, tzinfo=UTC)
+    store.put_blocks(conn, [
+        Block(finished.id, first - timedelta(hours=1), first, status=BlockStatus.DONE, actual_min=60, completed_at=first),
+        Block(finished.id, last - timedelta(minutes=45), last, status=BlockStatus.PARTIAL, actual_min=30,
+              completed_at=last, missed_action=OnMiss.SKIP),
+        Block(halfway.id, first - timedelta(hours=1), first, status=BlockStatus.DONE, actual_min=60, completed_at=first),
+        Block(lone.id, first - timedelta(hours=1), first, status=BlockStatus.DONE, actual_min=60, completed_at=first),
+    ])
+    sql = (store.MIGRATIONS_DIR / "011_completion.sql").read_text()
+    conn.execute(sql[sql.index("UPDATE items"):])
+    assert store.get_item(conn, finished.id).completed_at == last  # as of its last session's answer
+    assert store.get_item(conn, halfway.id).completed_at is None
+    assert store.get_item(conn, lone.id).completed_at is None
+
+
+def test_a_logged_or_early_block_round_trips(conn: store.Connection) -> None:
+    work = item("Essay", FlexPreset.BEFORE_DEADLINE, preset_params={}, estimate_min=120)
+    store.put_item(conn, work)
+    logged = Block(work.id, MON_9AM, MON_9AM + timedelta(minutes=30), status=BlockStatus.DONE, actual_min=30,
+                   completed_at=MON_9AM + timedelta(minutes=30), logged=True)
+    early = Block(work.id, MON_9AM + timedelta(hours=1), MON_9AM + timedelta(hours=2), status=BlockStatus.DONE,
+                  actual_min=60, completed_at=MON_9AM + timedelta(hours=2), early=True)
+    store.put_blocks(conn, [logged, early])
+    assert store.list_blocks(conn) == [logged, early]
+
+
+def test_the_last_check_off_is_kept_for_undo_and_replaced_by_the_next(conn: store.Connection) -> None:
+    assert store.load_undo(conn) is None
+    store.save_undo(conn, "Marked Design done", "{}", 7, MON_9AM)
+    store.save_undo(conn, "Marked Build done", '{"items": []}', 9, MON_9AM + timedelta(minutes=1))
+    kept = store.load_undo(conn)
+    assert kept == store.UndoAction("Marked Build done", '{"items": []}', 9, MON_9AM + timedelta(minutes=1))
+    store.drop_undo(conn)
+    assert store.load_undo(conn) is None
 
 
 def test_the_database_refuses_a_shortest_session_without_a_longer_longest(conn: store.Connection) -> None:

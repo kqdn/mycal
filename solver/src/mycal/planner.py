@@ -266,8 +266,15 @@ def effective_item(
     An "N times a week" item (any of these days, one block per day) that has
     more sessions left than days left in its week gets one session per day
     left (see Shortfall), instead of making its week unplannable.
+
+    A completed item (completed_at set, Part B) has exactly the work its kept
+    sessions cover, so none is left to place. It stays in the list, so a rule
+    or dependency naming it still finds it.
     """
     slot = settings.slot_min
+    if item.completed_at is not None and item.estimate_min is not None:
+        covered = sum(covered_min(b) for b in _kept_of(item, blocks, now, slot))
+        return replace(_on_grid(item, slot), estimate_min=covered)
     session = every_day_session(item.preset_params) if item.flex_preset is FlexPreset.DAYS else None
     if session is None:
         rounded = _on_grid(item, slot)

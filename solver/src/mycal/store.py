@@ -618,8 +618,8 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
         """
         INSERT INTO items (id, title, flex_preset, preset_params, checkable, estimate_min, deadline,
                            parent_id, max_chunk_min, one_block_per_day, on_miss, catch_up_of,
-                           series_id, occurrence_date, source, keep_length, min_chunk_min)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           series_id, occurrence_date, source, keep_length, min_chunk_min, completed_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO UPDATE SET
             title = excluded.title, flex_preset = excluded.flex_preset,
             preset_params = excluded.preset_params, checkable = excluded.checkable,
@@ -628,7 +628,7 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
             one_block_per_day = excluded.one_block_per_day, on_miss = excluded.on_miss,
             catch_up_of = excluded.catch_up_of, series_id = excluded.series_id,
             occurrence_date = excluded.occurrence_date, keep_length = excluded.keep_length,
-            min_chunk_min = excluded.min_chunk_min
+            min_chunk_min = excluded.min_chunk_min, completed_at = excluded.completed_at
         """,
         (
             str(item.id),
@@ -648,6 +648,7 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
             source,
             item.keep_length,
             item.min_chunk_min,
+            _moment(item.completed_at),
         ),
     )
 
@@ -814,6 +815,7 @@ def _item(row: dict[str, Any], depends_on: list[UUID]) -> Item:
         catch_up_of=row["catch_up_of"],
         series_id=row["series_id"],
         occurrence_date=row["occurrence_date"],
+        completed_at=_from_moment(row["completed_at"]),
     )
 
 
@@ -934,12 +936,12 @@ def put_blocks(conn: Connection, blocks: list[Block]) -> None:
 def _write_blocks(conn: Connection, blocks: list[Block]) -> None:
     _many(conn, 
         """
-        INSERT INTO blocks (id, item_id, start, "end", locked, status, completed_at, actual_min, missed_action)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO blocks (id, item_id, start, "end", locked, status, completed_at, actual_min, missed_action, logged, early)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO UPDATE SET
             item_id = excluded.item_id, start = excluded.start, "end" = excluded."end", locked = excluded.locked,
             status = excluded.status, completed_at = excluded.completed_at, actual_min = excluded.actual_min,
-            missed_action = excluded.missed_action
+            missed_action = excluded.missed_action, logged = excluded.logged, early = excluded.early
         """,
         [
             (
@@ -952,6 +954,8 @@ def _write_blocks(conn: Connection, blocks: list[Block]) -> None:
                 _moment(b.completed_at),
                 b.actual_min,
                 None if b.missed_action is None else b.missed_action.value,
+                b.logged,
+                b.early,
             )
             for b in blocks
         ],
@@ -988,6 +992,8 @@ def list_blocks(
             completed_at=_from_moment(row["completed_at"]),
             actual_min=row["actual_min"],
             missed_action=None if row["missed_action"] is None else OnMiss(row["missed_action"]),
+            logged=row["logged"],
+            early=row["early"],
         )
         for row in rows
     ]
@@ -1211,6 +1217,40 @@ def drop_proposal(conn: Connection) -> None:
     conn.execute("DELETE FROM proposal WHERE user_id = app_user()")
 
 
+@dataclass(slots=True)
+class UndoAction:
+    """The last check-off (Part B), kept for its Undo toast: the user tables before it, and the version after."""
+
+    summary: str  # "Marked Write tests done"
+    snapshot: str  # the user tables before the check-off (see snapshot())
+    data_version: int  # the data version right after it; Undo refuses once that moved on
+    created_at: datetime  # UTC
+
+
+def save_undo(conn: Connection, summary: str, saved: str, data_version: int, moment: datetime) -> None:
+    """Keep `saved` (a snapshot taken before a check-off) as the user's one undo, replacing any older one."""
+    conn.execute(
+        """
+        INSERT INTO undo_actions (summary, snapshot, data_version, created_at) VALUES (%s, %s, %s, %s)
+        ON CONFLICT (user_id) DO UPDATE SET
+            summary = excluded.summary, snapshot = excluded.snapshot,
+            data_version = excluded.data_version, created_at = excluded.created_at
+        """,
+        (summary, saved, data_version, _moment(moment)),
+    )
+
+
+def load_undo(conn: Connection) -> UndoAction | None:
+    row = conn.execute("SELECT * FROM undo_actions WHERE user_id = app_user()").fetchone()
+    if row is None:
+        return None
+    return UndoAction(row["summary"], row["snapshot"], row["data_version"], _from_moment(row["created_at"]))
+
+
+def drop_undo(conn: Connection) -> None:
+    conn.execute("DELETE FROM undo_actions WHERE user_id = app_user()")
+
+
 def set_notice(conn: Connection, notice: str | None) -> None:
     """The one-time note for the next week response (say, why a proposal was dropped)."""
     conn.execute("UPDATE state SET notice = %s WHERE user_id = app_user()", (notice,))
@@ -1261,7 +1301,7 @@ def delete_user(conn: Connection) -> None:
     """Delete every row the current user owns and remember the account as deleted, its login still to go
     (login_deleted_at empty until mark_login_deleted; see api.delete_account and job.finish_deletions)."""
     user_id = _required_user(conn)
-    for table in reversed(USER_TABLES + ("state", "proposal", "push_subscriptions", "check_in_notifications")):
+    for table in reversed(USER_TABLES + ("state", "proposal", "push_subscriptions", "check_in_notifications", "undo_actions")):
         conn.execute(f"DELETE FROM {table} WHERE user_id = app_user()")
     conn.execute("INSERT INTO deleted_users (user_id) VALUES (%s) ON CONFLICT DO NOTHING", (user_id,))
 
@@ -1452,7 +1492,8 @@ def write_user(conn: Connection, user_id: UUID, saved: str, replace: bool = Fals
     """Replace `user_id`'s rows with read_user's copy; with items there already, only when `replace` is set.
 
     The state row stays (its data version only goes up, so a page open on the old rows sees they changed)
-    and a waiting proposal is dropped (its snapshot is of the old rows). Push subscriptions and notification
+    and a waiting proposal and the last check-off's undo are dropped (their snapshots are of the old rows).
+    Push subscriptions and notification
     marks belong to devices and the hosted job, so they're neither copied nor touched. Refuses (CopyRefused)
     a deleted account, and raises if the rows written differ in number from the copy's, so the caller's
     transaction rolls back.
@@ -1466,6 +1507,7 @@ def write_user(conn: Connection, user_id: UUID, saved: str, replace: bool = Fals
         raise CopyRefused(f"That account already has {there} items there. Add --replace to replace everything it owns.")
 
     conn.execute("DELETE FROM proposal WHERE user_id = app_user()")
+    drop_undo(conn)
     ensure_state(conn)
     restore(conn, saved)
 

@@ -89,3 +89,15 @@ def test_block_without_a_missed_part_has_no_missed_action(status: BlockStatus) -
     start = datetime(2026, 11, 16, 17, tzinfo=UTC)
     with pytest.raises(ValueError):
         Block(uuid4(), start, start + timedelta(hours=1), status=status, missed_action=OnMiss.SKIP)
+
+
+@pytest.mark.parametrize("flag", ["logged", "early"])
+def test_logged_or_early_time_is_always_done(flag: str) -> None:
+    start = datetime(2026, 11, 16, 17, tzinfo=UTC)
+    with pytest.raises(ValueError):
+        Block(uuid4(), start, start + timedelta(hours=1), **{flag: True})
+
+
+def test_an_item_completed_at_is_utc() -> None:
+    with pytest.raises(ValueError):
+        Item("Design", FlexPreset.BEFORE_DEADLINE, estimate_min=60, completed_at=datetime(2026, 11, 16, 9, tzinfo=timezone(timedelta(hours=-8))))

@@ -28,7 +28,7 @@ from mycal import store
 from mycal.store import Connection
 from mycal.model import MISSABLE, Block, BlockStatus, FlexPreset, Item, OnMiss
 from mycal.planner import open_from_moment
-from mycal.problem import floor_slot, slot_start
+from mycal.problem import ceil_slot, floor_slot, slot_start
 from mycal.recurrence import occurrence_dates, occurrence_on
 from mycal.settings import SolverSettings
 
@@ -70,8 +70,9 @@ class Resolution:
 
 
 def awaits_check_in(block: Block, item: Item, moment: datetime) -> bool:
-    """A checkable block that has ended and has no answer yet."""
-    return item.checkable and block.status is BlockStatus.PLANNED and block.end <= moment
+    """A checkable block that has ended and has no answer yet. A completed item's sessions don't ask:
+    marking it done answered them, so they never turn into unanswered ones either."""
+    return item.checkable and item.completed_at is None and block.status is BlockStatus.PLANNED and block.end <= moment
 
 
 def awaits_choice(block: Block) -> bool:
@@ -113,18 +114,22 @@ def resolve(
     moment: datetime,
     done_min: int | None = None,
     chosen: OnMiss | None = None,
+    any_day: bool = False,
 ) -> Resolution:
     """What answering a block does. Raises Refused (or NeedsChoice) with a sentence for the page.
 
     Answering again replaces the earlier answer: its catch-up item is dropped,
-    unless one of that item's sessions has started or is finished.
+    unless one of that item's sessions has started or is finished. `any_day`
+    lets Yes come early on any day for a subtask (see finishable_early).
     """
     if not item.checkable:
         raise Refused("This item doesn't take check-ins.")
     if block.start > moment:
-        if answer is not Answer.YES or not finishable_early(block, item, settings, moment):
+        if answer is not Answer.YES or not finishable_early(block, item, settings, moment, any_day):
             raise Refused("It hasn't started yet.")
-        return Resolution(done_early(block, settings, moment))
+        today = _local_midnight(moment.astimezone(ZoneInfo(settings.timezone)).date(), settings.timezone)
+        around = store.list_blocks(conn, today, moment + timedelta(minutes=settings.slot_min), include_archived=True)
+        return Resolution(done_early(block, settings, moment, around))
     drop = _undo(conn, block, moment)
     length = _length(block)
     if answer is Answer.YES:
@@ -145,31 +150,72 @@ def resolve(
     return Resolution(new, catch_up, drop)
 
 
-def finishable_early(block: Block, item: Item, settings: SolverSettings, moment: datetime) -> bool:
-    """A work session later today that hasn't started can be marked done early (Milestone 10).
+def finishable_early(
+    block: Block, item: Item, settings: SolverSettings, moment: datetime, any_day: bool = False
+) -> bool:
+    """A work session that hasn't started can be marked done early: one later today (Milestone 10), or,
+    with `any_day`, any session ahead of a subtask (Part B), since a subtask's work is often finished
+    before its session comes. `any_day` is only for the check-off that saves without re-planning.
 
     Not a fixed event: it happens at its own time, so it is answered once it starts.
     """
+    if item.flex_preset is FlexPreset.EXACT or block.status is not BlockStatus.PLANNED:
+        return False
+    if any_day and item.parent_id is not None:
+        return True
     zone = ZoneInfo(settings.timezone)
-    return (
-        item.flex_preset is not FlexPreset.EXACT
-        and block.status is BlockStatus.PLANNED
-        and block.start.astimezone(zone).date() == moment.astimezone(zone).date()
-    )
+    return block.start.astimezone(zone).date() == moment.astimezone(zone).date()
 
 
-def done_early(block: Block, settings: SolverSettings, moment: datetime) -> Block:
-    """The session done, moved to end on the last slot boundary at or before now.
+def done_early(block: Block, settings: SolverSettings, moment: datetime, around: list[Block] = []) -> Block:
+    """The session done, moved back to when it was likely done, keeping its length (so it counts the same).
 
-    It was done before its planned time, so its planned spot frees up for the
-    rest of the day. It keeps its length, so it counts the same minutes.
+    It was done before its planned time, so its planned spot frees up. When is only a guess, so it goes
+    where it can't claim time spent on something else: the latest stretch of its length today, on the
+    slot grid, that ends by now and that none of `around` (blocks near today, its own aside) touches.
+    With no such stretch, it ends where the block in progress now began (or at now, with none), and may
+    overlap earlier ones; it never sits on top of what is happening now. Logged time isn't on the
+    calendar, so it is no obstacle.
     """
-    end = slot_start(floor_slot(moment, settings.slot_min), settings.slot_min)
-    length = block.end - block.start
+    slot = settings.slot_min
+    size = -(-_length(block) // slot)  # its length in whole slots
+    # What has already begun takes its slots (whole slots it touches); later blocks can't be in the way.
+    others = [b for b in around if b.id != block.id and not b.logged and b.start < moment]
+    busy = [(floor_slot(b.start, slot), ceil_slot(b.end, slot)) for b in others]
+    latest = min([floor_slot(moment, slot), *(floor_slot(b.start, slot) for b in others if b.end > moment)])
+    first = floor_slot(_local_midnight(moment.astimezone(ZoneInfo(settings.timezone)).date(), settings.timezone), slot)
+    end_slot = latest  # no free stretch today: it ends where what is running began, or at now
+    for candidate in range(latest, first + size - 1, -1):
+        if all(candidate <= start or candidate - size >= stop for start, stop in busy):
+            end_slot = candidate
+            break
+    end = slot_start(end_slot, slot)
     return replace(
-        block, start=end - length, end=end, status=BlockStatus.DONE,
-        actual_min=_length(block), completed_at=moment, missed_action=None,
+        block, start=end - (block.end - block.start), end=end, status=BlockStatus.DONE,
+        actual_min=_length(block), completed_at=moment, missed_action=None, early=True,
     )
+
+
+def uncheck(conn: Connection, settings: SolverSettings, block: Block, item: Item, moment: datetime) -> Resolution | None:
+    """Take back a session's Yes or Partly (Part B). None means delete the block; else its new state.
+
+    - Checked off early: it never happened where it sits, so it goes (None), and its work goes
+      back into planning.
+    - Checked off at its own time, its check-in still open (CHECK_IN_GRACE after it ended): back
+      to waiting for its answer, as if never answered, so a mis-tap records no miss. Its
+      notification was already sent and isn't sent again.
+    - Past that: answered No instead, with its item's policy (a subtask's work is rescheduled).
+      An Ask item raises NeedsChoice, as a No would.
+    Raises Refused for anything else (logged time is taken back with Undo, not here).
+    """
+    if block.status not in (BlockStatus.DONE, BlockStatus.PARTIAL) or block.logged:
+        raise Refused("Only a session marked done can be unchecked.")
+    if block.early:
+        return None
+    if moment < block.end + CHECK_IN_GRACE:
+        waiting_again = replace(block, status=BlockStatus.PLANNED, actual_min=None, completed_at=None, missed_action=None)
+        return Resolution(waiting_again, drop=_undo(conn, block, moment))
+    return resolve(conn, settings, block, item, Answer.NO, moment)
 
 
 def expire_all(conn: Connection, settings: SolverSettings, moment: datetime) -> list[Resolution]:
