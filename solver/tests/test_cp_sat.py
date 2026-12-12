@@ -14,7 +14,7 @@ from test_solve import LA, assert_valid, at, task, window
 
 from mycal import Block, BlockStatus, Constraint, Item, OnMiss, SolveResult, SolverSettings, Window, WorkFrame, solve
 from mycal.cp_sat import build_model, tier_weights
-from mycal.problem import build_problem, floor_slot
+from mycal.problem import STAGE_B, WORK_LIMIT, build_problem, floor_slot
 from ortools.sat.python import cp_model
 
 CP_SAT = SolverSettings(timezone=LA, engine="cp_sat", earliness_slack_min=0)
@@ -475,5 +475,66 @@ def test_a_full_solve_that_runs_out_of_work_falls_back_to_a_partial_plan(monkeyp
     essay = split_task("Essay", 120, [window(16, 9, 17)])
     result = solve([essay], [], [MON_TUE], [], CP_SAT)
     assert result.feasible and sum((b.end - b.start) // timedelta(minutes=1) for b in result.blocks) == 120
+    assert result.fallback == WORK_LIMIT
     with pytest.raises(RuntimeError):
         solve([essay], [], [MON_TUE], [], CP_SAT, partial=False)
+
+
+def test_an_ordinary_solve_reports_no_fallback() -> None:
+    assert solve([split_task("Essay", 120, [window(16, 9, 17)])], [], [MON_TUE], [], CP_SAT).fallback is None
+
+
+def stage_a_weeks() -> list[tuple[list[Item], list[Constraint]]]:
+    """Weeks with splittable items, mixing in what stage B also checks: dependencies, one block a
+    day, a daily limit, a preference, a deadline, fixed items next to the sessions."""
+    essay = split_task("Essay", 210, [window(16, 9, 10.5), window(16, 13, 14), window(17, 9, 11)])
+    report = split_task("Report", 240, [window(16, 9, 17), window(17, 9, 17)], longest=90)
+    slides = split_task(
+        "Slides", 120, [window(16, 9, 17), window(17, 9, 17)], deadline=at(17, 15), depends_on=[report.id]
+    )
+    reading = task("Reading", 90, [window(16, 9, 17), window(17, 9, 17)], max_chunk_min=45, one_block_per_day=True)
+    daily = Constraint(kind="daily_limit", params={"max_min": 360}, hard=True)
+    afternoon = preference([window(16, 14, 17)], [report])
+    return [
+        ([essay], []),
+        ([report, slides], []),
+        ([report, slides, reading], [daily]),
+        ([essay, report, reading], [afternoon]),
+        ([split_task("Notes", 75, [window(16, 9, 9.5), window(16, 12, 17)], shortest=15, longest=60)], []),
+    ]
+
+
+@pytest.mark.parametrize("items, constraints", stage_a_weeks())
+def test_stage_b_can_always_place_the_sessions_stage_a_sized(items: list[Item], constraints: list[Constraint]) -> None:
+    # Stage B's model with every start fixed at stage A's: it must be feasible, so stage B never
+    # loses the plan stage A found.
+    from mycal.cp_sat import _run, _size_sessions
+
+    problem = build_problem(items, [], constraints, CP_SAT, [MON_TUE])
+    assert problem.split_totals  # stage A has sessions to size
+    sized = _size_sessions(problem)
+    assert sized is not None
+    fixed, starts, _ = sized
+    built = build_model(fixed)
+    assert built is not None
+    for start, value in zip(built.starts, starts):
+        built.model.add(start == value)
+    _, status = _run(built.model, CP_SAT.work_limit, gap=0)
+    assert status in ("OPTIMAL", "FEASIBLE")
+    result = solve(items, [], [MON_TUE], constraints, CP_SAT)
+    assert result.feasible and result.fallback is None
+
+
+def test_if_stage_b_ever_failed_stage_a_plan_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mycal import cp_sat as engine
+
+    real = engine.build_model
+
+    def no_stage_b(problem, partial=False, earliness=True):  # type: ignore[no-untyped-def]
+        return real(problem, partial, earliness) if not earliness or partial else None
+
+    monkeypatch.setattr(engine, "build_model", no_stage_b)
+    essay = split_task("Essay", 210, [window(16, 9, 10.5), window(16, 13, 14), window(17, 9, 11)])
+    result = solve([essay], [], [MON_TUE], [], CP_SAT)
+    assert result.feasible and result.fallback == STAGE_B
+    assert sum((b.end - b.start) // timedelta(minutes=1) for b in result.blocks) == 210

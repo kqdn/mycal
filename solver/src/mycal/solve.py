@@ -10,7 +10,15 @@ from uuid import UUID
 
 from mycal import backtracking, cp_sat
 from mycal.model import Block, Constraint, Item, WorkFrame
-from mycal.problem import Problem, SearchResult, build_problem, pinned_overlaps, work_left_min
+from mycal.problem import (  # noqa: F401 (STAGE_B is re-exported for callers)
+    STAGE_B,
+    WORK_LIMIT,
+    Problem,
+    SearchResult,
+    build_problem,
+    pinned_overlaps,
+    work_left_min,
+)
 from mycal.settings import Engine, SolverSettings
 
 ENGINES: dict[Engine, Callable[[Problem, bool], SearchResult]] = {
@@ -43,6 +51,15 @@ class SolveResult:
     `overlaps` lists block id pairs (earlier first) where a fixed event's real
     times overlap another fixed event or a kept block. Double booking is
     allowed and only reported, so the caller can show it.
+
+    `fallback` names a safety net the solve had to use, so the caller can log
+    and count it; None when the search ran as designed:
+        WORK_LIMIT: the full search ran out its work limit with no plan and
+            no proof, and partial placement made the plan (it may leave out
+            work that would have fit).
+        STAGE_B: CP-SAT's stage B couldn't place the sessions stage A sized,
+            so stage A's plan was used, unscored in its lowest tier. Never
+            expected: stage A's plan always fits stage B's model.
     """
 
     feasible: bool
@@ -50,6 +67,7 @@ class SolveResult:
     status: str = ""
     overlaps: list[tuple[UUID, UUID]] = field(default_factory=list)
     unplaced: list[Unplaced] = field(default_factory=list)
+    fallback: str | None = None
 
 
 def solve(
@@ -135,7 +153,8 @@ def solve(
         # make that likelier on an overfull week; partial placement still finds a plan.
         if not partial:
             raise
-        found = SearchResult(None, "UNKNOWN")
+        found = SearchResult(None, "UNKNOWN", fallback=WORK_LIMIT)
+    fallback = found.fallback
     if found.blocks is None:
         if not partial:
             return SolveResult(feasible=False, status=found.status, unplaced=_unplaced(problem, []))
@@ -149,6 +168,7 @@ def solve(
         status=found.status,
         overlaps=pinned_overlaps(problem),
         unplaced=unplaced,
+        fallback=fallback or found.fallback,
     )
 
 

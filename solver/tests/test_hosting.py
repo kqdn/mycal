@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from mycal import api
+from mycal import api, planner
+from mycal.solve import WORK_LIMIT
 
 PAGES = "https://mycal-8yr.pages.dev"
 
@@ -70,6 +72,21 @@ def test_the_web_app_still_needs_a_token(client: TestClient) -> None:
     response = client.get("/api/check-ins", headers={"Origin": PAGES})
     assert response.status_code == 401
     assert response.headers["access-control-allow-origin"] == PAGES  # so the page can read "sign in"
+
+
+def test_health_counts_solver_fallbacks(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    counted = planner.Fallbacks()
+    monkeypatch.setattr(planner, "fallbacks", counted)
+    assert client.get("/health").json()["solver"] == {
+        "work_limit_fallbacks": 0,
+        "stage_b_fallbacks": 0,
+        "last_fallback": None,
+    }
+    counted.add(WORK_LIMIT, datetime(2026, 12, 12, 15, tzinfo=UTC))
+    counted.add(WORK_LIMIT, datetime(2026, 12, 12, 16, tzinfo=UTC))
+    solver = client.get("/health").json()["solver"]
+    assert (solver["work_limit_fallbacks"], solver["stage_b_fallbacks"]) == (2, 0)
+    assert datetime.fromisoformat(solver["last_fallback"]) == datetime(2026, 12, 12, 16, tzinfo=UTC)
 
 
 def test_mycal_serve_listens_everywhere_on_one_worker(monkeypatch: pytest.MonkeyPatch) -> None:

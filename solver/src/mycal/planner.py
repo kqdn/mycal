@@ -43,9 +43,11 @@ How blocks are passed to solve() for a span:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from threading import Lock
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -56,9 +58,10 @@ from mycal.presets import compile_constraint, compile_windows, every_day_session
 from mycal.recurrence import expand_series
 from mycal.problem import ceil_slot, covered_min, floor_slot, session_min, slot_start
 from mycal.settings import SolverSettings
-from mycal.solve import SolveResult, solve
+from mycal.solve import STAGE_B, WORK_LIMIT, SolveResult, solve
 from mycal.windows import merge_windows, work_frame_windows
 
+log = logging.getLogger("uvicorn.error.mycal.planner")
 # The most weeks planned in one solve. Measured on five imported weeks with
 # work_limit 10: two weeks solves to OPTIMAL (5.5 deterministic units), three
 # or more hit the limit. See the PRD decision log.
@@ -183,7 +186,31 @@ def _solve_span(conn: Connection, settings: SolverSettings, first: date, last: d
         result = solve(planned, kept + current, frames, constraints, settings)  # partial when not all fits
     except RuntimeError as error:  # the engine's "no arrangement within the work limit"
         raise PlannerTimeout(str(error)) from error
+    if result.fallback is not None:
+        fallbacks.add(result.fallback, now)
+        log.warning("Solver fallback %s planning %s to %s (status %s)", result.fallback, first, last, result.status)
     return _Attempt(result, current, kept)
+
+
+class Fallbacks:
+    """How many solves since the process started used each of solve()'s fallbacks, and when the last did. Thread-safe."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._counts: dict[str, int] = {WORK_LIMIT: 0, STAGE_B: 0}
+        self._last: datetime | None = None
+
+    def add(self, kind: str, now: datetime) -> None:
+        with self._lock:
+            self._counts[kind] = self._counts.get(kind, 0) + 1
+            self._last = now
+
+    def counts(self) -> tuple[dict[str, int], datetime | None]:
+        with self._lock:
+            return dict(self._counts), self._last
+
+
+fallbacks = Fallbacks()
 
 
 def _due_after(item: Item, moment: datetime) -> bool:

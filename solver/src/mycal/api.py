@@ -69,7 +69,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from mycal import auth, checkins, projects, store
+from mycal import auth, checkins, planner, projects, store
+from mycal.solve import STAGE_B, WORK_LIMIT
 from mycal.store import Connection
 from mycal.model import Block, BlockStatus, Constraint, FlexPreset, Item, ItemTemplate, OnMiss, Rule, Series, WorkFrame
 from mycal.presets import every_day_session
@@ -246,15 +247,26 @@ class JobHealthOut(BaseModel):
     deletions_waiting: int | None = None
 
 
+class SolverHealthOut(BaseModel):
+    # Solves since this process started that needed a safety net (counts only, no user data; see
+    # SolveResult.fallback). work_limit: the full search ran out and partial placement made the plan,
+    # so work that would have fit may be left out. stage_b: never expected, a bug if above 0.
+    work_limit_fallbacks: int
+    stage_b_fallbacks: int
+    last_fallback: datetime | None
+
+
 class HealthOut(BaseModel):
     ok: bool
     job: JobHealthOut
+    solver: SolverHealthOut
 
 
 @app.get("/health")
 def health() -> HealthOut:
-    """Public, no sign-in: the API is up, and when the check-in job last finished a tick."""
+    """Public, no sign-in: the API is up, when the check-in job last finished a tick, and solver fallbacks."""
     running = _job is not None and _job.running
+    counts, last_fallback = planner.fallbacks.counts()
     return HealthOut(
         ok=True,
         job=JobHealthOut(
@@ -262,6 +274,11 @@ def health() -> HealthOut:
             leader=running and _job.leader,
             last_tick=_job.last_tick if _job else None,
             deletions_waiting=_job.deletions_waiting if _job else None,
+        ),
+        solver=SolverHealthOut(
+            work_limit_fallbacks=counts[WORK_LIMIT],
+            stage_b_fallbacks=counts[STAGE_B],
+            last_fallback=last_fallback,
         ),
     )
 

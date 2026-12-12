@@ -59,10 +59,18 @@ class SearchResult:
     A partial search always returns blocks, but only for the chunks it could
     place, some of them shorter than their chunk. Backtracking's status for
     it is PARTIAL.
+
+    `fallback` names a safety net the search had to use (see SolveResult).
     """
 
     blocks: list[Block] | None
     status: str
+    fallback: str | None = None
+
+
+# SearchResult.fallback and SolveResult.fallback values.
+WORK_LIMIT = "work_limit"
+STAGE_B = "stage_b"
 
 
 @dataclass(frozen=True, slots=True)

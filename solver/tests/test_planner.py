@@ -1,11 +1,14 @@
 """Planning spans of weeks from the database, below the API."""
 
+import logging
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from mycal import Block, BlockStatus, FlexPreset, Item, ItemTemplate, Rule, Series, SolverSettings, WorkFrame, store
+from mycal import Block, BlockStatus, FlexPreset, Item, ItemTemplate, Rule, Series, SolverSettings, WorkFrame, planner, store
+from mycal.solve import STAGE_B, WORK_LIMIT
 from mycal.planner import (
     MAX_SPAN_WEEKS,
     create_occurrences,
@@ -52,6 +55,29 @@ def test_an_overfull_week_gets_a_partial_plan_and_lists_what_is_left_over() -> N
     assert {i: m for i, (_, m) in left_over_min(conn, settings, W2, W3, NOW).items()} == {prep.id: 60}
     assert left_over(conn, settings, W2, NOW) == {prep.id: "1h won't fit on Tue"}
     assert left_over(conn, settings, W3, NOW) == {}
+
+
+def test_a_solver_fallback_is_logged_and_counted(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    conn = store.connect()
+    store.save_settings(conn, SolverSettings(LA))
+    store.put_work_frame(conn, WorkFrame("Mornings", [0, 1, 2, 3, 4], time(9), time(10), LA))
+    store.put_item(conn, Item("Read", FlexPreset.BEFORE_DEADLINE, estimate_min=60, deadline=pacific(11, 27, 17)))
+    settings = store.load_settings(conn)
+    assert settings is not None
+    real = planner.solve
+
+    def falls_back(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return replace(real(*args, **kwargs), fallback=WORK_LIMIT)
+
+    counted = planner.Fallbacks()
+    monkeypatch.setattr(planner, "solve", falls_back)
+    monkeypatch.setattr(planner, "fallbacks", counted)
+
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error.mycal.planner"):
+        plan_weeks(conn, settings, W2, W2, NOW)
+
+    assert counted.counts() == ({WORK_LIMIT: 1, STAGE_B: 0}, NOW)
+    assert "Solver fallback work_limit planning 2026-11-23 to 2026-11-23" in caplog.text
 
 
 def test_a_left_over_message_names_one_session_per_day() -> None:

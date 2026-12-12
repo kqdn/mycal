@@ -30,7 +30,9 @@ A problem with splittable items is solved in two stages. Stage A is that
 model without the lowest score tier (earlier in the frame): it settles how
 many sessions each splittable item gets and how long each is, exactly in
 every other tier. Stage B is the ordinary model with those sessions fixed,
-scored in full, with stage A's plan as a hint. In one model the optional
+scored in full, with stage A's plan as a hint. Stage A's plan satisfies
+every constraint of stage B, so stage B always finds a plan; if it ever
+didn't, search returns stage A's plan, flagged STAGE_B. In one model the optional
 variable-length sessions keep CP-SAT from closing the lowest tier's gap
 before the work limit. Before solving, a slot count (_overloaded) proves an
 overfull week infeasible, which CP-SAT's own overlap reasoning can't do
@@ -105,6 +107,7 @@ from mycal.model import Block, BlockStatus, Window
 from mycal.problem import (
     Chunk,
     Problem,
+    STAGE_B,
     SearchResult,
     TimePreference,
     ceil_slot,
@@ -157,9 +160,32 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
         if sized is None:
             return SearchResult(None, "INFEASIBLE")
         problem, hints, shrink_status = sized
+        try:
+            return _place(problem, hints, shrink_status)
+        except (_StageBFailed, RuntimeError):
+            # Never expected: stage A's plan satisfies every constraint of stage B's model, so it
+            # can't be infeasible, and with that plan as a full hint it can't come back empty.
+            # Stage A's plan is valid in every hard constraint and scored in all but the lowest tier.
+            return SearchResult(_blocks(problem, hints), "FEASIBLE", fallback=STAGE_B)
+    try:
+        return _place(problem, hints, shrink_status)
+    except _StageBFailed:
+        return SearchResult(None, "INFEASIBLE")
+
+
+class _StageBFailed(Exception):
+    """The placing solve proved no arrangement fits (or its model can't be built)."""
+
+
+def _place(problem: Problem, hints: list[int], shrink_status: str) -> SearchResult:
+    """Place fixed-size chunks with the full score, `hints` (if any) as each chunk's start.
+
+    Raises _StageBFailed if no arrangement fits, and RuntimeError (from _run)
+    if the work limit runs out with none found.
+    """
     built = build_model(problem)
     if built is None:
-        return SearchResult(None, "INFEASIBLE")
+        raise _StageBFailed
     if hints:
         built.model.clear_hints()  # stage 1's plan replaces the previous-start hints
         for start, hint in zip(built.starts, hints):
@@ -167,23 +193,31 @@ def search(problem: Problem, partial: bool = False) -> SearchResult:
 
     solver, status = _run(built.model, problem.settings.work_limit, built.slack)
     if status == "INFEASIBLE":
-        return SearchResult(None, "INFEASIBLE")
+        raise _StageBFailed
+    sizes = [solver.value(size) for size in built.sizes]
+    starts = [solver.value(start) for start in built.starts]
+    placed = replace(problem, chunks=built.chunks)
+    blocks = _blocks(placed, starts, sizes)
+    return SearchResult(blocks, "FEASIBLE" if shrink_status == "FEASIBLE" else status)
+
+
+def _blocks(problem: Problem, starts: list[int], sizes: list[int] | None = None) -> list[Block]:
+    """A block per chunk of `problem` at its start (sizes default to the chunks' own); size 0 is left out."""
     slot_min = problem.settings.slot_min
     blocks = []
-    for i, chunk in enumerate(built.chunks):
-        size = solver.value(built.sizes[i])
+    for i, chunk in enumerate(problem.chunks):
+        size = chunk.size if sizes is None else sizes[i]
         if size == 0:
             continue  # a splittable item's candidate session that isn't used
-        start = solver.value(built.starts[i])
         blocks.append(
             Block(
                 item_id=chunk.item_id,
-                start=slot_start(start, slot_min),
-                end=slot_start(start + size, slot_min),
+                start=slot_start(starts[i], slot_min),
+                end=slot_start(starts[i] + size, slot_min),
                 id=chunk.block_id,
             )
         )
-    return SearchResult(blocks, "FEASIBLE" if shrink_status == "FEASIBLE" else status)
+    return blocks
 
 
 def _shrink(problem: Problem) -> tuple[Problem, list[int], str]:
