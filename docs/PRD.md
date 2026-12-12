@@ -370,6 +370,7 @@ Between 7 and 8: click an empty slot in the week grid to open the New item dialo
 - [ ] Balance only limits the fullest day; should a second term even out the other days too? Revisit if real weeks look uneven
 - [ ] Before going past 100 users (see Milestone 11): Google's verification review for calendar scopes (it can take weeks, so start early; until then Calendar access works in testing mode for up to 100 listed users), a privacy policy and terms, a landing page, rate limiting and monitoring
 - [ ] When re-plans start feeling slow under many users: a job queue with solver workers that scale out (each re-plan can take a few seconds of CPU)
+- [ ] The project dialog's subtask session controls (Split into sessions with a shortest and longest, Set its own due date, as text buttons under each row, Dec 12) feel unintuitive. Redesign them later; they work for now
 - [ ] Partial placement can shorten a block to a single slot. Should there be a minimum block length (say 30 minutes) below which a block is left out instead? Splittable items already have one (their shortest session, Dec 11); this is about every other item
 
 **Decision log** (newest first)
