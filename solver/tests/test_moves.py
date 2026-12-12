@@ -484,6 +484,22 @@ def test_this_session_takes_one_session_off_its_week(client: TestClient, db: sto
     assert store.hand_edited(db, UUID(first["item_id"]))  # a series edit leaves this week alone
 
 
+def test_a_dragged_session_can_still_be_deleted_alone(client: TestClient) -> None:
+    first = gym(get(client))[0]
+    moved = move(client, first["id"], (starts(first) - timedelta(hours=2)).isoformat())
+    assert moved.status_code == 200, moved.text
+    assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    dragged = next(b for b in gym(get(client)) if b["id"] == first["id"])
+    assert dragged["locked"] and dragged["deletes_alone"]
+
+    response = delete_session(client, first["id"])
+
+    assert response.status_code == 200, response.text
+    if response.json()["proposal"] is not None:
+        assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    assert len(gym(get(client))) == 2
+
+
 def test_this_session_saves_right_away_when_nothing_else_moves(client: TestClient) -> None:
     first, *rest = gym(get(client))
 
@@ -515,12 +531,27 @@ def test_a_session_waiting_for_its_check_in_can_be_deleted(
     assert first["id"] not in [c["block_id"] for c in client.get("/api/check-ins").json()]
 
 
-def test_this_session_is_refused_for_a_fixed_event_every_day_work_or_a_lone_session(client: TestClient) -> None:
+def test_this_session_on_every_day_work_takes_its_day_off(client: TestClient) -> None:
+    week = get(client)
+    piano = block(week, "Practice piano", 18)  # Wednesday's
+    days = [starts(b).astimezone(LA).day for b in week["blocks"] if b["title"] == "Practice piano"]
+    assert days == [16, 17, 18, 19, 20] and piano["deletes_alone"]
+
+    response = delete_session(client, piano["id"])
+
+    assert response.status_code == 200, response.text
+    if response.json()["proposal"] is not None:
+        assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    after = get(client)
+    assert [starts(b).astimezone(LA).day for b in after["blocks"] if b["title"] == "Practice piano"] == [16, 17, 19, 20]
+    assert client.get(f"/api/items/{piano['item_id']}").json()["weekdays"] == [0, 1, 3, 4]
+
+
+def test_this_session_is_refused_for_a_fixed_event_or_a_lone_session(client: TestClient) -> None:
     week = get(client)
     lecture = block(week, "Algorithms lecture")
-    piano = block(week, "Practice piano")
     single = next(b for b in week["blocks"] if not b["fixed"] and b["sessions"] == 1)
-    for b in (lecture, piano, single):
+    for b in (lecture, single):
         assert not b["deletes_alone"]
         assert delete_session(client, b["id"]).status_code == 422, b["title"]
 

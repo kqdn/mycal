@@ -1105,13 +1105,17 @@ def extend_block(block_id: UUID, request: ExtendIn, week: date) -> WeekOut:
 SESSION_NOT_DELETABLE = "Only a session with no answer yet, of an item with other sessions, can be deleted on its own."
 
 
+def _every_day(item: Item) -> bool:
+    return item.flex_preset is FlexPreset.DAYS and bool(item.preset_params.get("every_day", False))
+
+
 def deletes_alone(item: Item) -> bool:
-    """Whether one session of `item` can be deleted on its own, taking its minutes off the item's work:
-    flexible work with a stored estimate, not a fixed event and not an "every one of these days" item,
-    whose work comes from its days. It also needs another session (see delete_block)."""
-    if item.flex_preset in (FlexPreset.EXACT, FlexPreset.PROJECT) or item.estimate_min is None:
+    """Whether one session of `item` can be deleted on its own: flexible work, not a fixed event.
+    Its work is a stored estimate, or (every one of these days) its days. It also needs another
+    session (see delete_block)."""
+    if item.flex_preset in (FlexPreset.EXACT, FlexPreset.PROJECT):
         return False
-    return not (item.flex_preset is FlexPreset.DAYS and item.preset_params.get("every_day", False))
+    return _every_day(item) or item.estimate_min is not None
 
 
 def _minutes(block: Block) -> int:
@@ -1121,26 +1125,21 @@ def _minutes(block: Block) -> int:
 @app.delete("/api/blocks/{block_id}")
 def delete_block(block_id: UUID, week: date, propose: bool = False) -> WeekOut:
     """"This session": delete one session with no answer yet (before it starts, while it runs, or,
-    with check-ins, until it's checked in), and take its minutes off the item's work, so an
-    "N times a week" item gets one fewer session that week. With `propose`, it is saved right away
-    when no other session moves, else held as a new plan.
+    with check-ins, until it's checked in), and take it off the item's work, so an "N times a week"
+    item gets one fewer session that week: its minutes come off the estimate, or, for "every one of
+    these days", its day comes off the chosen days. With `propose`, it is saved right away when no
+    other session moves, else held as a new plan.
     """
     with database() as (conn, settings):
         moment = now()
         block, item = _block_and_item(conn, block_id)
         others = [b for b in store.list_blocks(conn, include_archived=True) if b.item_id == item.id and b.id != block.id]
-        minutes = _minutes(block)
         over = block.end <= moment and not item.checkable
-        if (
-            block.status is not BlockStatus.PLANNED
-            or over
-            or not others
-            or not deletes_alone(item)
-            or store.is_archived(conn, item.id)
-            or (item.estimate_min or 0) <= minutes
-        ):
+        if block.status is not BlockStatus.PLANNED or over or not others or not deletes_alone(item) or store.is_archived(conn, item.id):
             raise HTTPException(status_code=422, detail=SESSION_NOT_DELETABLE)
-        smaller = replace(item, estimate_min=(item.estimate_min or 0) - minutes)
+        smaller = _without_session(item, block, settings.timezone)
+        if smaller is None:
+            raise HTTPException(status_code=422, detail=SESSION_NOT_DELETABLE)
 
         def change(target: Connection) -> None:
             store.put_item(target, smaller)
@@ -1157,6 +1156,19 @@ def delete_block(block_id: UUID, week: date, propose: bool = False) -> WeekOut:
         )
         log.info("%s (%s)", summary, "proposed" if held else "saved")
         return _view(conn, settings, week, moment)
+
+
+def _without_session(item: Item, block: Block, timezone: str) -> Item | None:
+    """The item with `block`'s session taken off its work, or None if that would leave it none:
+    the block's local day off an "every one of these days" item's days, else its minutes off the estimate."""
+    if _every_day(item):
+        day = block.start.astimezone(ZoneInfo(timezone)).weekday()
+        days = list(item.preset_params["weekdays"])
+        if day not in days or len(days) < 2:
+            return None
+        return replace(item, preset_params={**item.preset_params, "weekdays": [d for d in days if d != day]})
+    left = (item.estimate_min or 0) - _minutes(block)
+    return replace(item, estimate_min=left) if left > 0 else None
 
 
 def _block_and_item(conn: Connection, block_id: UUID) -> tuple[Block, Item]:
@@ -3287,7 +3299,7 @@ def _week_out(conn: Connection, settings: SolverSettings, week_start: date, mome
                 kept=kept.get(b.item_id, 0),
                 deleted=b.item_id not in live,
                 deletes_alone=b.item_id in live and len(sessions[b.item_id]) > 1 and deletes_alone(items[b.item_id])
-                and (items[b.item_id].estimate_min or 0) > _minutes(b),
+                and _without_session(items[b.item_id], b, settings.timezone) is not None,
             )
             for b in blocks
         ],
