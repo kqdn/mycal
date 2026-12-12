@@ -9,7 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from mycal import FlexPreset, Item, SolverSettings, WorkFrame, api, store
+from mycal import FlexPreset, Item, SolverSettings, WorkFrame, api, planner, store
 from mycal.checkins import CHECK_IN_GRACE
 
 pytestmark = pytest.mark.usefixtures("conn")
@@ -197,6 +197,55 @@ def test_undo_is_not_blocked_by_planning_elsewhere(client: TestClient, clock: Cl
     clock.moment = local(16, 8)
     ok(client.post(f"/api/blocks/{last['id']}/check-in?week={WEEK}", json={"answer": "yes"}))
     ok(client.get("/api/weeks/2026-11-30"))  # a week planned for the first time moves the data version
+
+    assert client.post(f"/api/undo?week={WEEK}").status_code == 200
+
+
+def test_a_check_off_and_its_undo_never_solve(
+    client: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = set_up(client)
+    last = blocks_of(before, "Build")[-1]
+    clock.moment = local(16, 8)
+    store.clear_plans(store.connect())  # the viewed week has no stored plan: viewing it would plan it
+    solves: list[int] = []
+    real = planner.solve
+    monkeypatch.setattr(planner, "solve", lambda *a, **k: solves.append(1) or real(*a, **k))
+
+    shown = ok(client.post(f"/api/blocks/{last['id']}/check-in?week={WEEK}", json={"answer": "yes"}))
+    back = ok(client.post(f"/api/undo?week={WEEK}"))
+
+    assert solves == []
+    assert spans(back) == spans(before)
+    assert spans(shown, {last["id"]}) == spans(before, {last["id"]})  # the week as stored
+
+
+def test_undo_is_refused_once_the_freed_time_was_filled(client: TestClient, clock: Clock) -> None:
+    before = set_up(client)
+    last = blocks_of(before, "Build")[-1]
+    clock.moment = local(16, 8)
+    ok(client.post(f"/api/blocks/{last['id']}/check-in?week={WEEK}", json={"answer": "yes"}))
+    # A re-plan (say, after a check-in that went unanswered) puts other work in the freed time.
+    conn = store.connect()
+    [design] = [b for b in store.list_blocks(conn) if str(b.id) == blocks_of(before, "Design")[0]["id"]]
+    fields = {f: getattr(design, f) for f in design.__slots__}
+    store.put_blocks(conn, [design.__class__(**{**fields, "start": when(last["start"]), "end": when(last["end"])})])
+
+    response = client.post(f"/api/undo?week={WEEK}")
+
+    assert (response.status_code, response.json()["detail"]) == (409, api.UNDO_FILLED)
+
+
+def test_undo_puts_back_what_already_shared_the_time(client: TestClient, clock: Clock) -> None:
+    before = set_up(client)
+    last = blocks_of(before, "Build")[-1]
+    clock.moment = local(16, 8)
+    conn = store.connect()
+    # Something already overlapped the session before the check-off (a fixed event added over it).
+    [design] = [b for b in store.list_blocks(conn) if str(b.id) == blocks_of(before, "Design")[0]["id"]]
+    fields = {f: getattr(design, f) for f in design.__slots__}
+    store.put_blocks(conn, [design.__class__(**{**fields, "start": when(last["start"]), "end": when(last["end"])})])
+    ok(client.post(f"/api/blocks/{last['id']}/check-in?week={WEEK}", json={"answer": "yes"}))
 
     assert client.post(f"/api/undo?week={WEEK}").status_code == 200
 

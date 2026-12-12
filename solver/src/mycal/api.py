@@ -1035,6 +1035,7 @@ UNDO_FOR = timedelta(minutes=10)
 NOTHING_TO_UNDO = "There's nothing to undo."
 UNDO_TOO_LATE = "It's too late to undo that. Uncheck it instead."
 UNDO_CHANGED = "Something changed since. Uncheck it instead."
+UNDO_FILLED = "That time has been filled since. Uncheck it instead."
 FINISH_NEEDS_SUBTASK = "Only a project's subtask can be finished as a whole, with Yes."
 NOT_A_SUBTASK = "Only a project's subtask can be marked done here."
 ALREADY_DONE = "It's already marked done."
@@ -1067,16 +1068,46 @@ def _save_check_off(
     item_ids = list(off.completed)
     block_ids = [b.id for b in off.put + off.gone]
     before = store.touched_rows(conn, item_ids, block_ids)
+    # Blocks already in the touched blocks' old times, so Undo can tell time filled since from what was there.
+    there = _in_old_times(conn, before, {str(i) for i in block_ids}, moment)
     store.put_blocks(conn, off.put)
     store.delete_blocks_by_id(conn, [b.id for b in off.gone])
     for item_id, at in off.completed.items():
         store.set_completed(conn, item_id, at)
     after = store.touched_rows(conn, item_ids, block_ids)
-    saved = {"before": before, "after": after, "items": [str(i) for i in item_ids], "blocks": [str(i) for i in block_ids]}
+    saved = {
+        "before": before, "after": after, "there": sorted(there),
+        "items": [str(i) for i in item_ids], "blocks": [str(i) for i in block_ids],
+    }
     store.save_undo(conn, off.summary, json.dumps(saved), store.data_version(conn), moment)
     log.info("%s", off.summary)
-    out = _view(conn, settings, week, moment)
+    out = _stored_view(conn, settings, week, moment)
     return out.model_copy(update={"freed": _freed_out(conn, off, moment), "undo": off.summary})
+
+
+def _stored_view(conn: Connection, settings: SolverSettings, week: date, moment: datetime) -> WeekOut:
+    """The viewed week as stored, never planned: a check-off and its Undo don't solve, even when the
+    viewed week has no plan yet (the page plans it when it next loads it)."""
+    return week_out(conn, settings, week, moment)
+
+
+def _in_old_times(conn: Connection, before: dict[str, dict[str, Any]], touched: set[str], moment: datetime) -> set[str]:
+    """Ids of blocks, other than `touched`, in the times the `before` blocks that are planned and not over held.
+
+    One statement: the blocks between the earliest start and the latest end, overlaps checked here.
+    """
+    spans = [
+        (datetime.fromisoformat(row["start"]), datetime.fromisoformat(row["end"]))
+        for row in before["blocks"].values()
+        if row["status"] == BlockStatus.PLANNED.value and datetime.fromisoformat(row["end"]) > moment
+    ]
+    if not spans:
+        return set()
+    near = store.list_blocks(conn, min(s for s, _ in spans), max(e for _, e in spans), include_archived=True)
+    return {
+        str(b.id) for b in near
+        if str(b.id) not in touched and any(b.start < end and start < b.end for start, end in spans)
+    }
 
 
 def _freed_out(conn: Connection, off: _CheckOff, moment: datetime) -> FreedOut | None:
@@ -1299,7 +1330,9 @@ def pull_in(request: PullIn, week: date) -> WeekOut:
 def undo(week: date) -> WeekOut:
     """Undo the last check-off: the rows it touched go back as they were, with no re-plan.
 
-    Refused (409) after UNDO_FOR, or once any of those rows changed since (uncheck instead then).
+    Refused (409) after UNDO_FOR, once any of those rows changed since, or once something else took the time
+    a session it would put back held (UNDO_FILLED: a re-plan filled the freed time). Uncheck instead then.
+    Like the check-off, it never solves: the viewed week comes back as stored.
     """
     with database() as (conn, settings):
         moment = now()
@@ -1314,10 +1347,15 @@ def undo(week: date) -> WeekOut:
         block_ids = [UUID(i) for i in saved["blocks"]]
         if store.touched_rows(conn, item_ids, block_ids) != saved["after"]:
             raise HTTPException(status_code=409, detail=UNDO_CHANGED)
+        # Its freed time may have been filled since (a check-in that went unanswered re-planned, say):
+        # putting the sessions back would double-book it.
+        touched = {str(i) for i in block_ids}
+        if not _in_old_times(conn, saved["before"], touched, moment) <= set(saved["there"]):
+            raise HTTPException(status_code=409, detail=UNDO_FILLED)
         store.put_back(conn, saved["before"], block_ids)
         store.drop_undo(conn)
         log.info("undid %s", action.summary)
-        return _view(conn, settings, week, moment)
+        return _stored_view(conn, settings, week, moment)
 
 
 # Moving blocks by hand (Milestone 9)
