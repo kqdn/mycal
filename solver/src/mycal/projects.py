@@ -110,20 +110,28 @@ class SubtaskProgress:
     done: bool  # all its work is done
     next_block: Block | None  # its next session that hasn't ended
     check_in_block: Block | None  # its earliest session waiting for a check-in (or an Ask choice)
+    # The session its row opens the check-in for: check_in_block, else its latest session the 4-hour rule
+    # counted as unanswered (answered late, as from a notification). None when there's nothing to answer.
+    answerable_block: Block | None = None
 
 
 def subtask_progress(subtask: Item, estimate_min: int, blocks: list[Block], moment: datetime) -> SubtaskProgress:
     """How far along a subtask is. `estimate_min` is its whole work, read through effective_item."""
     mine = [b for b in blocks if b.item_id == subtask.id]
     done_min = sum(b.actual_min or 0 for b in mine if b.status in (BlockStatus.DONE, BlockStatus.PARTIAL))
+    done = estimate_min > 0 and done_min >= estimate_min
     upcoming = sorted((b for b in mine if b.status is BlockStatus.PLANNED and b.end > moment), key=lambda b: b.start)
     waiting = sorted(
         (b for b in mine if checkins.awaits_check_in(b, subtask, moment) or checkins.awaits_choice(b)),
         key=lambda b: (b.end, str(b.id)),
     )
+    unanswered = sorted((b for b in mine if b.status is BlockStatus.UNANSWERED), key=lambda b: (b.end, str(b.id)))
+    check_in = waiting[0] if waiting else None
+    late = unanswered[-1] if unanswered and subtask.checkable and not done else None
     return SubtaskProgress(
         done_min,
-        estimate_min > 0 and done_min >= estimate_min,
+        done,
         upcoming[0] if upcoming else None,
-        waiting[0] if waiting else None,
+        check_in,
+        check_in or late,
     )

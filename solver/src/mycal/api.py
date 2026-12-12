@@ -1992,6 +1992,10 @@ class SubtaskOut(BaseModel):
     locked: bool = False  # that session was placed by hand
     left_over: str | None = None  # "1h won't fit before Fri 5pm" when some of its work has no session
     check_in_start: datetime | None = None  # its earliest ended session still waiting for a check-in
+    # The session a click on its row opens the check-in for: that one, else its latest session counted as
+    # unanswered (to answer late). With the local Monday of its week, as in a notification's link.
+    check_in_block_id: UUID | None = None
+    check_in_week: date | None = None
 
 
 class ProjectOut(BaseModel):
@@ -2353,6 +2357,10 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
                 locked=bool(nxt and nxt.locked),
                 left_over=left_over_message(missing[0], missing[1], settings.timezone) if missing else None,
                 check_in_start=progress.check_in_block.start if progress.check_in_block else None,
+                check_in_block_id=progress.answerable_block.id if progress.answerable_block else None,
+                check_in_week=(
+                    local_monday(progress.answerable_block.start, settings.timezone) if progress.answerable_block else None
+                ),
             )
         )
     due = project.deadline.astimezone(ZoneInfo(settings.timezone))

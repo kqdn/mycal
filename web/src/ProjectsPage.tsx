@@ -8,6 +8,7 @@ import {
   projectPercent,
   projectStatus,
   STATUS_LABELS,
+  statusReason,
   subtaskLine,
   type ProjectForm,
   type ProjectStatus,
@@ -17,7 +18,11 @@ import { PlacedByYou } from './icons'
 import { SettingsButton } from './SettingsButton'
 import { usePhone } from './usePhone'
 
-type Loaded = { status: 'loading' } | { status: 'ready'; projects: ProjectOut[] } | { status: 'error'; message: string }
+// `at`: when the list came in (UTC ISO), the "now" for what's overdue.
+type Loaded =
+  | { status: 'loading' }
+  | { status: 'ready'; projects: ProjectOut[]; at: string }
+  | { status: 'error'; message: string }
 
 const WAITING = 'Accept or Discard the new plan on the Week page first'
 
@@ -38,6 +43,7 @@ export function ProjectsPage({
   resume,
   onResumed,
   onSettings,
+  onCheckIn,
 }: {
   week: DateString // the week a change returns, where its new plan shows
   timezone: string
@@ -50,6 +56,7 @@ export function ProjectsPage({
   resume?: Draft | null // Back to edit: open this project's dialog as it was
   onResumed?: () => void
   onSettings: () => void // the phone layout's gear
+  onCheckIn: (blockId: string, week: DateString) => void // a subtask's row: open that session's check-in on Week
 }) {
   const phone = usePhone()
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' })
@@ -72,7 +79,7 @@ export function ProjectsPage({
     fetched.current = true
     let current = true
     listProjects()
-      .then((projects) => current && setLoaded({ status: 'ready', projects }))
+      .then((projects) => current && setLoaded({ status: 'ready', projects, at: new Date().toISOString() }))
       .catch((error: unknown) => {
         const message = error instanceof WeekError ? error.message : 'Start it with uv run mycal-api in solver/.'
         if (current) setLoaded({ status: 'error', message })
@@ -83,6 +90,7 @@ export function ProjectsPage({
   }, [active])
 
   const projects = loaded.status === 'ready' ? loaded.projects : []
+  const loadedAt = loaded.status === 'ready' ? loaded.at : ''
   const open = projects.find((p) => p.id === openId) ?? null
 
   return (
@@ -99,7 +107,7 @@ export function ProjectsPage({
           )}
           <h1 className="page-title">{open ? open.title : 'Projects'}</h1>
           {/* Phone layout: the due date and status sit under the title, after the prototype. */}
-          {open && phone && <DueLine project={open} timezone={timezone} />}
+          {open && phone && <DueLine project={open} timezone={timezone} now={loadedAt} />}
         </div>
         {open && !phone && (
           <button
@@ -145,7 +153,7 @@ export function ProjectsPage({
                 {projects.map((project) => (
                   <li key={project.id}>
                     <button type="button" className="project-card" onClick={() => setOpenId(project.id)}>
-                      <ProjectSummary project={project} timezone={timezone} />
+                      <ProjectSummary project={project} timezone={timezone} now={loadedAt} />
                     </button>
                   </li>
                 ))}
@@ -157,7 +165,7 @@ export function ProjectsPage({
         {open && (
           <>
             <div className="project-card static">
-              <ProjectSummary project={open} timezone={timezone} head={!phone} />
+              <ProjectSummary project={open} timezone={timezone} now={loadedAt} head={!phone} />
             </div>
             {phone && (
               <button
@@ -181,9 +189,25 @@ export function ProjectsPage({
               ) : (
                 <ol className="list-card subtask-list">
                   {open.subtasks.map((subtask) => {
-                    const line = subtaskLine(subtask, timezone)
+                    const line = subtaskLine(subtask, timezone, loadedAt)
+                    const checkIn = subtask.check_in_block_id && subtask.check_in_week
+                      ? { blockId: subtask.check_in_block_id, week: subtask.check_in_week }
+                      : null
+                    const classes = ['list-row', 'subtask-row']
+                    if (subtask.done) classes.push('done')
+                    if (checkIn) classes.push('openable')
                     return (
-                      <li key={subtask.id} className={subtask.done ? 'list-row subtask-row done' : 'list-row subtask-row'}>
+                      <li key={subtask.id} className={classes.join(' ')}>
+                        {checkIn && (
+                          <button
+                            type="button"
+                            className="row-cover"
+                            aria-label={`Check in on ${subtask.title}`}
+                            disabled={waiting}
+                            title={waiting ? WAITING : undefined}
+                            onClick={() => onCheckIn(checkIn.blockId, checkIn.week)}
+                          />
+                        )}
                         {subtask.done ? (
                           <span className="check-done" role="img" aria-label="Done">
                             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -236,11 +260,16 @@ export function ProjectsPage({
   )
 }
 
-const PILL: Record<ProjectStatus, string> = { done: 'status-pill done', atRisk: 'status-pill at-risk', onTrack: 'status-pill' }
+const PILL: Record<ProjectStatus, string> = {
+  done: 'status-pill done',
+  overdue: 'status-pill at-risk', // needs you, like At risk
+  atRisk: 'status-pill at-risk',
+  onTrack: 'status-pill',
+}
 
 /** A project's due date and status pill, under its title on a phone. */
-function DueLine({ project, timezone }: { project: ProjectOut; timezone: string }) {
-  const status = projectStatus(project)
+function DueLine({ project, timezone, now }: { project: ProjectOut; timezone: string; now: string }) {
+  const status = projectStatus(project, now)
   return (
     <span className="project-due-line">
       <span>{dueLine(project, timezone)}</span>
@@ -250,8 +279,19 @@ function DueLine({ project, timezone }: { project: ProjectOut; timezone: string 
 }
 
 /** A project's card: its title, due date and status (`head`, left out where the page title shows them), then its bar. */
-function ProjectSummary({ project, timezone, head = true }: { project: ProjectOut; timezone: string; head?: boolean }) {
-  const status = projectStatus(project)
+function ProjectSummary({
+  project,
+  timezone,
+  now,
+  head = true,
+}: {
+  project: ProjectOut
+  timezone: string
+  now: string
+  head?: boolean
+}) {
+  const status = projectStatus(project, now)
+  const reason = statusReason(project, status, timezone)
   const { label, minutes } = progressLines(project)
   return (
     <>
@@ -281,7 +321,7 @@ function ProjectSummary({ project, timezone, head = true }: { project: ProjectOu
             <span className="progress-fill" style={{ width: `${projectPercent(project)}%` }} />
           </span>
         )}
-        {status === 'atRisk' && <span className="row-sub row-reason">Some of its work doesn't fit before it's due.</span>}
+        {reason && <span className="row-sub row-reason">{reason}</span>}
       </span>
     </>
   )

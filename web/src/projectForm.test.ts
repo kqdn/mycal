@@ -9,6 +9,7 @@ import {
   projectFormFrom,
   projectPercent,
   projectStatus,
+  statusReason,
   subtaskLine,
   toProjectRequest,
   totalLine,
@@ -38,6 +39,8 @@ function subtask(changes: Partial<SubtaskOut>): SubtaskOut {
     locked: false,
     left_over: null,
     check_in_start: null,
+    check_in_block_id: null,
+    check_in_week: null,
     ...changes,
   }
 }
@@ -183,29 +186,48 @@ describe('the Projects page', () => {
   })
 
   it('is at risk when work did not fit, and done when every subtask is', () => {
-    expect(projectStatus(project({}))).toBe('onTrack')
-    expect(projectStatus(project({ at_risk: true }))).toBe('atRisk')
-    expect(projectStatus(project({ done_count: 2 }))).toBe('done')
+    expect(projectStatus(project({}), NOW)).toBe('onTrack')
+    expect(projectStatus(project({ at_risk: true }), NOW)).toBe('atRisk')
+    expect(projectStatus(project({ done_count: 2 }), NOW)).toBe('done')
+  })
+
+  it('is overdue once its deadline passes with work left, whatever was placed', () => {
+    const after = '2026-11-21T02:00:00Z' // Fri 6pm, an hour after it was due
+    expect(projectStatus(project({}), after)).toBe('overdue')
+    expect(projectStatus(project({ at_risk: true }), after)).toBe('overdue')
+    expect(projectStatus(project({ done_count: 2 }), after)).toBe('done')
+    expect(statusReason(project({}), 'overdue', LA)).toBe("It was due Fri, Nov 20 and isn't done.")
+    expect(statusReason(project({}), 'atRisk', LA)).toBe("Some of its work doesn't fit before it's due.")
+    expect(statusReason(project({}), 'onTrack', LA)).toBe('')
   })
 
   it("says what's next for each subtask", () => {
-    expect(subtaskLine(subtask({ done: true }), LA)).toEqual({ text: 'Done', attention: false })
-    expect(subtaskLine(subtask({ next_start: '2026-11-19T22:00:00Z', locked: true }), LA).text).toBe(
+    expect(subtaskLine(subtask({ done: true }), LA, NOW)).toEqual({ text: 'Done', attention: false })
+    expect(subtaskLine(subtask({ next_start: '2026-11-19T22:00:00Z', locked: true }), LA, NOW).text).toBe(
       'Thu 2:00pm · placed by you',
     )
-    expect(subtaskLine(subtask({ left_over: "1h won't fit before Fri 5pm" }), LA)).toEqual({
+    expect(subtaskLine(subtask({ left_over: "1h won't fit before Fri 5pm" }), LA, NOW)).toEqual({
       text: "1h won't fit before Fri 5pm",
       attention: true,
     })
-    expect(subtaskLine(subtask({ own_deadline: true, deadline: '2026-11-18T20:00:00Z' }), LA).text).toBe(
+    expect(subtaskLine(subtask({ own_deadline: true, deadline: '2026-11-18T20:00:00Z' }), LA, NOW).text).toBe(
       'Due Wed, Nov 18, 12:00pm · Not placed yet',
     )
   })
 
+  it('says a subtask past its own deadline was due, in the attention color', () => {
+    const late = subtask({ own_deadline: true, deadline: '2026-11-18T20:00:00Z', check_in_start: '2026-11-18T17:00:00Z' })
+    expect(subtaskLine(late, LA, '2026-11-19T17:00:00Z')).toEqual({
+      text: 'Was due Wed, Nov 18, 12:00pm · Check in: Wed 9:00am',
+      attention: true,
+    })
+    expect(subtaskLine({ ...late, done: true }, LA, '2026-11-19T17:00:00Z')).toEqual({ text: 'Done', attention: false })
+  })
+
   it('names a session waiting for a check-in before anything else left to do', () => {
     const waiting = { check_in_start: '2026-11-19T22:00:00Z', next_start: '2026-11-20T17:00:00Z' }
-    expect(subtaskLine(subtask(waiting), LA)).toEqual({ text: 'Check in: Thu 2:00pm', attention: false })
-    expect(subtaskLine(subtask({ ...waiting, own_deadline: true, deadline: '2026-11-20T20:00:00Z' }), LA).text).toBe(
+    expect(subtaskLine(subtask(waiting), LA, NOW)).toEqual({ text: 'Check in: Thu 2:00pm', attention: false })
+    expect(subtaskLine(subtask({ ...waiting, own_deadline: true, deadline: '2026-11-20T20:00:00Z' }), LA, NOW).text).toBe(
       'Due Fri, Nov 20, 12:00pm · Check in: Thu 2:00pm',
     )
   })

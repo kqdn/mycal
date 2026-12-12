@@ -2340,6 +2340,30 @@ button.project-card:hover {
   flex-shrink: 0;
 }
 
+/* A subtask with a session to check in: a button over the whole row (circle included) opens it. */
+.subtask-row.openable {
+  position: relative;
+}
+
+.subtask-row.openable:hover {
+  background: var(--surface-sunken);
+}
+
+.row-cover {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.row-cover:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* A session placed by hand (Today, a project's subtasks): a muted lock before the circle or the hours. */
 .placed-lock {
   display: inline-flex;

@@ -204,15 +204,31 @@ export function dueLine(project: Pick<ProjectOut, 'deadline'>, timezone: string)
   return `Due ${dayName(due.date)}, ${time12(due.minutes)}`
 }
 
-export type ProjectStatus = 'done' | 'atRisk' | 'onTrack'
+export type ProjectStatus = 'done' | 'overdue' | 'atRisk' | 'onTrack'
 
-export function projectStatus(project: ProjectOut): ProjectStatus {
-  if (project.at_risk) return 'atRisk'
+/** Done when every subtask is; else overdue once its deadline has passed (`now`, UTC ISO); else at risk or on track. */
+export function projectStatus(project: ProjectOut, now: string): ProjectStatus {
   if (project.subtasks.length > 0 && project.done_count === project.subtasks.length) return 'done'
+  if (Date.parse(project.deadline) <= Date.parse(now)) return 'overdue'
+  if (project.at_risk) return 'atRisk'
   return 'onTrack'
 }
 
-export const STATUS_LABELS: Record<ProjectStatus, string> = { done: 'Done', atRisk: 'At risk', onTrack: 'On track' }
+export const STATUS_LABELS: Record<ProjectStatus, string> = {
+  done: 'Done',
+  overdue: 'Overdue',
+  atRisk: 'At risk',
+  onTrack: 'On track',
+}
+
+/** The card's warning line for an overdue or at-risk project, or ''. */
+export function statusReason(project: ProjectOut, status: ProjectStatus, timezone: string): string {
+  if (status === 'overdue') {
+    const due = toLocal(project.deadline, timezone)
+    return `It was due ${dayName(due.date)} and isn't done.`
+  }
+  return status === 'atRisk' ? "Some of its work doesn't fit before it's due." : ''
+}
 
 /** The bar's label, "1 of 4 subtasks done", and its minutes, "1h of 6h". */
 export function progressLines(project: ProjectOut): { label: string; minutes: string } {
@@ -231,18 +247,22 @@ export function projectPercent(project: Pick<ProjectOut, 'done_min' | 'total_min
 /**
  * A subtask's line under its title: "Done", "Check in: Thu 2:00pm" (a session ended without an answer),
  * "1h won't fit before Fri 5pm", "Thu 2:00pm · placed by you", "Not placed yet", and
- * "Due Wed, Nov 18, 12:00pm" in front when it has its own deadline.
+ * "Due Wed, Nov 18, 12:00pm" in front when it has its own deadline, or "Was due Wed, Nov 18, 12:00pm"
+ * (in the attention color) once that has passed (`now`, UTC ISO) and it isn't done.
  */
-export function subtaskLine(subtask: SubtaskOut, timezone: string): { text: string; attention: boolean } {
-  const own = subtask.own_deadline && !subtask.done ? `${dueLine(subtask, timezone)} · ` : ''
+export function subtaskLine(subtask: SubtaskOut, timezone: string, now: string): { text: string; attention: boolean } {
   if (subtask.done) return { text: 'Done', attention: false }
-  if (subtask.check_in_start) return { text: own + 'Check in: ' + sessionTime(subtask.check_in_start, timezone), attention: false }
-  if (subtask.left_over) return { text: own + subtask.left_over, attention: true }
+  const overdue = subtask.own_deadline && Date.parse(subtask.deadline) <= Date.parse(now)
+  const due = dueLine(subtask, timezone) // "Due Wed, Nov 18, 12:00pm"
+  const own = overdue ? `Was d${due.slice(1)} · ` : subtask.own_deadline ? `${due} · ` : ''
+  const line = (text: string, attention: boolean) => ({ text: own + text, attention: attention || overdue })
+  if (subtask.check_in_start) return line('Check in: ' + sessionTime(subtask.check_in_start, timezone), false)
+  if (subtask.left_over) return line(subtask.left_over, true)
   if (subtask.next_start) {
     const when = sessionTime(subtask.next_start, timezone)
-    return { text: own + when + (subtask.locked ? ' · placed by you' : ''), attention: false }
+    return line(when + (subtask.locked ? ' · placed by you' : ''), false)
   }
-  return { text: own + 'Not placed yet', attention: false }
+  return line('Not placed yet', false)
 }
 
 /** "Thu 2:00pm" */

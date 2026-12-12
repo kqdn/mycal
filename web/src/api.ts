@@ -519,6 +519,10 @@ export interface SubtaskOut {
   locked: boolean // that session was placed by hand
   left_over: string | null // "1h won't fit before Fri 5pm"
   check_in_start: string | null // its earliest ended session still waiting for a check-in
+  // The session a click on its row opens the check-in for (that one, else its latest unanswered one, to
+  // answer late), and that session's local Monday; null when there's nothing to answer.
+  check_in_block_id: string | null
+  check_in_week: DateString | null
 }
 
 /** GET /api/projects: a project with its subtasks in order and its progress. */

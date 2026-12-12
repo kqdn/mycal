@@ -1,7 +1,7 @@
 """Projects through the API (Milestone 10), on a small made-up week."""
 
 from collections.abc import Iterator
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -126,6 +126,27 @@ def test_a_subtask_names_its_session_waiting_for_a_check_in(client: TestClient, 
     response = client.post(f"/api/blocks/{first['id']}/check-in?week={WEEK}", json={"answer": "yes"})
     assert response.status_code == 200, response.text
     assert the_project(client)["subtasks"][0]["check_in_start"] is None
+
+
+def test_a_subtask_row_opens_its_check_in_and_one_left_unanswered_late(client: TestClient, clock: Clock) -> None:
+    week = added(client, lab())
+    first = blocks_of(week, "Design")[0]
+    assert the_project(client)["subtasks"][0]["check_in_block_id"] is None  # nothing to answer yet
+
+    clock.moment = when(first["end"])
+    design = the_project(client)["subtasks"][0]
+    assert (design["check_in_block_id"], design["check_in_week"]) == (first["id"], WEEK)
+
+    # Four hours on, the check-in counts as unanswered: the row still opens it, to answer late.
+    clock.moment = when(first["end"]) + timedelta(hours=5)
+    assert client.get("/api/check-ins").status_code == 200  # applies the 4-hour rule
+    design = the_project(client)["subtasks"][0]
+    assert design["check_in_start"] is None
+    assert design["check_in_block_id"] == first["id"]
+
+    response = client.post(f"/api/blocks/{first['id']}/check-in?week={WEEK}", json={"answer": "yes"})
+    assert response.status_code == 200, response.text
+    assert the_project(client)["subtasks"][0]["check_in_block_id"] is None
 
 
 def test_a_project_that_does_not_fit_is_refused_or_proposed(client: TestClient) -> None:

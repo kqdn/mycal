@@ -246,16 +246,17 @@ export default function App({ account }: { account: Account }) {
   // The service worker also keeps the tapped link (checkInLink.ts, takeTappedCheckInLink), which is read
   // here at startup and each time the app comes to the front: on iOS the address and the message can
   // both be lost. Signed out, this isn't mounted, so the link waits until signing in.
+  // Also how a subtask on the Projects page opens its check-in.
+  const openLink = useCallback((next: CheckInLink) => {
+    setOpen(null)
+    setInfo(null)
+    setUrl(urlFor('week', mondayOf(next.week)))
+    setWeekStart(mondayOf(next.week))
+    setView('week')
+    setLink(next)
+  }, [])
   useEffect(() => {
     if (link) window.history.replaceState(null, '', urlFor('week', mondayOf(link.week)))
-    const openLink = (next: CheckInLink) => {
-      setOpen(null)
-      setInfo(null)
-      setUrl(urlFor('week', mondayOf(next.week)))
-      setWeekStart(mondayOf(next.week))
-      setView('week')
-      setLink(next)
-    }
     const onLink = (event: Event) => openLink((event as CustomEvent<CheckInLink>).detail)
     const checkTapped = () => {
       if (document.visibilityState !== 'visible') return
@@ -660,6 +661,7 @@ export default function App({ account }: { account: Account }) {
       resume={pageResume(['project'])}
       onResumed={clearResume}
       onSettings={() => show('settings')}
+      onCheckIn={(blockId, week) => openLink({ blockId, week })}
     />
   )
   const todayPage = (
