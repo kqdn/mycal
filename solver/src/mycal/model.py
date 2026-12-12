@@ -80,6 +80,10 @@ class Item:
     day" a hard constraint; when off, spreading out is only a soft penalty.
     `keep_length` means a session is never shortened when not everything
     fits: it is placed whole or left out.
+    `min_chunk_min` makes the item splittable: the solver picks how many
+    sessions its work gets and how long each is, between `min_chunk_min` and
+    `max_chunk_min` (both required then). Without it, `max_chunk_min` splits
+    the work into the fewest near-equal sessions no longer than it.
     `series_id` and `occurrence_date` are set together, only on occurrences of
     a Series.
     """
@@ -100,12 +104,23 @@ class Item:
     catch_up_of: UUID | None = None
     series_id: UUID | None = None
     occurrence_date: date | None = None
+    min_chunk_min: int | None = None
     id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
         _require_utc(self.deadline, "Item.deadline")
         if (self.series_id is None) != (self.occurrence_date is None):
             raise ValueError("Item.series_id and Item.occurrence_date must be set together")
+        if self.min_chunk_min is not None:
+            if self.min_chunk_min <= 0:
+                raise ValueError("Item.min_chunk_min must be positive")
+            if self.max_chunk_min is None or self.min_chunk_min > self.max_chunk_min:
+                raise ValueError("Item.min_chunk_min needs a max_chunk_min at least as long")
+
+    @property
+    def splittable(self) -> bool:
+        """Whether the solver picks the number and lengths of its sessions (see min_chunk_min)."""
+        return self.min_chunk_min is not None
 
 
 MISSABLE = (BlockStatus.PARTIAL, BlockStatus.MISSED, BlockStatus.UNANSWERED)

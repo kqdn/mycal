@@ -618,8 +618,8 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
         """
         INSERT INTO items (id, title, flex_preset, preset_params, checkable, estimate_min, deadline,
                            parent_id, max_chunk_min, one_block_per_day, on_miss, catch_up_of,
-                           series_id, occurrence_date, source, keep_length)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           series_id, occurrence_date, source, keep_length, min_chunk_min)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO UPDATE SET
             title = excluded.title, flex_preset = excluded.flex_preset,
             preset_params = excluded.preset_params, checkable = excluded.checkable,
@@ -627,7 +627,8 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
             parent_id = excluded.parent_id, max_chunk_min = excluded.max_chunk_min,
             one_block_per_day = excluded.one_block_per_day, on_miss = excluded.on_miss,
             catch_up_of = excluded.catch_up_of, series_id = excluded.series_id,
-            occurrence_date = excluded.occurrence_date, keep_length = excluded.keep_length
+            occurrence_date = excluded.occurrence_date, keep_length = excluded.keep_length,
+            min_chunk_min = excluded.min_chunk_min
         """,
         (
             str(item.id),
@@ -646,6 +647,7 @@ def _write_item(conn: Connection, item: Item, source: str | None) -> None:
             item.occurrence_date,
             source,
             item.keep_length,
+            item.min_chunk_min,
         ),
     )
 
@@ -805,6 +807,7 @@ def _item(row: dict[str, Any], depends_on: list[UUID]) -> Item:
         parent_id=row["parent_id"],
         depends_on=depends_on,
         max_chunk_min=row["max_chunk_min"],
+        min_chunk_min=row["min_chunk_min"],
         one_block_per_day=row["one_block_per_day"],
         keep_length=row["keep_length"],
         on_miss=OnMiss(row["on_miss"]),

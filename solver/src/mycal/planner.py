@@ -225,8 +225,8 @@ def effective_item(
 
     Lengths are stored as typed and rounded to the slot grid here, so the
     stored item never changes: estimate_min up, max_chunk_min down (at least
-    one slot), an every-day session up. 20m is planned as 30m, and a 20m
-    longest session as 15m.
+    one slot), min_chunk_min up (no further than max_chunk_min), an every-day
+    session up. 20m is planned as 30m, and a 20m longest session as 15m.
 
     "Every one of these days" items also get their work recomputed: what their kept
     sessions cover (done, partial, locked, or already started, which the
@@ -292,11 +292,20 @@ def shortfalls(
 
 
 def _on_grid(item: Item, slot_min: int) -> Item:
-    """The item with its stored lengths rounded to the slot grid (see effective_item)."""
+    """The item with its stored lengths rounded to the slot grid (see effective_item).
+
+    A splittable item's shortest session rounds up, but never past its longest
+    (20m to 20m on a 15m grid plans as 15m to 15m).
+    """
+    longest = None if item.max_chunk_min is None else planned_down(item.max_chunk_min, slot_min)
+    shortest = None
+    if item.min_chunk_min is not None and longest is not None:
+        shortest = min(planned_up(item.min_chunk_min, slot_min), longest)
     return replace(
         item,
         estimate_min=None if item.estimate_min is None else planned_up(item.estimate_min, slot_min),
-        max_chunk_min=None if item.max_chunk_min is None else planned_down(item.max_chunk_min, slot_min),
+        max_chunk_min=longest,
+        min_chunk_min=shortest,
     )
 
 

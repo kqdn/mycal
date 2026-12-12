@@ -135,6 +135,23 @@ def test_effective_item_rounds_lengths_to_the_slot_grid(slot: int, estimate: int
     assert (item.estimate_min, item.max_chunk_min) == (estimate, longest)  # the stored item never changes
 
 
+@pytest.mark.parametrize(
+    "shortest, longest, planned",
+    [
+        (20, 120, (30, 120)),  # shortest session up
+        (20, 20, (15, 15)),  # but never past the longest, which rounds down
+        (30, 50, (30, 45)),
+    ],
+)
+def test_effective_item_rounds_a_splittable_items_session_bounds(shortest: int, longest: int, planned: tuple[int, int]) -> None:
+    item = Item(
+        "Essay", FlexPreset.DAY, preset_params={"day": date(2026, 11, 17)},
+        estimate_min=180, max_chunk_min=longest, min_chunk_min=shortest,
+    )
+    rounded = effective_item(item, [], [], SolverSettings(LA), NOW)
+    assert (rounded.min_chunk_min, rounded.max_chunk_min) == planned
+
+
 def test_a_stored_estimate_off_the_grid_keeps_its_value_after_planning() -> None:
     conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))

@@ -59,6 +59,7 @@ def test_item_round_trips_every_field(conn: store.Connection) -> None:
         parent_id=parent.id,
         depends_on=[design.id, parent.id],  # order is kept
         max_chunk_min=120,
+        min_chunk_min=30,
         one_block_per_day=True,
         keep_length=True,
         on_miss=OnMiss.CATCH_UP,
@@ -69,6 +70,34 @@ def test_item_round_trips_every_field(conn: store.Connection) -> None:
     store.put_item(conn, full)
     assert store.get_item(conn, full.id) == full
     assert [i.title for i in store.list_items(conn)] == ["Project 3", "Design", "Implement"]
+
+
+def test_migration_010_makes_subtasks_with_a_longest_session_splittable(conn: store.Connection) -> None:
+    project = item("Project 3", FlexPreset.PROJECT, preset_params={})
+    split = item("Implement", FlexPreset.BEFORE_DEADLINE, preset_params={}, parent_id=project.id, estimate_min=300, max_chunk_min=120)
+    short = item("Review", FlexPreset.BEFORE_DEADLINE, preset_params={}, parent_id=project.id, estimate_min=40, max_chunk_min=20)
+    whole = item("Write up", FlexPreset.BEFORE_DEADLINE, preset_params={}, parent_id=project.id, estimate_min=60)
+    gym = item("Gym", estimate_min=180, max_chunk_min=60)  # not a subtask: keeps its fixed split
+    for each in (project, split, short, whole, gym):
+        store.put_item(conn, each)
+    sql = (store.MIGRATIONS_DIR / "010_split_sessions.sql").read_text()
+    backfill = sql[sql.index("UPDATE items"):]
+    conn.execute(backfill)
+    assert store.get_item(conn, split.id).min_chunk_min == 30
+    assert store.get_item(conn, short.id).min_chunk_min == 20  # never past the longest
+    assert store.get_item(conn, whole.id).min_chunk_min is None
+    assert store.get_item(conn, gym.id).min_chunk_min is None
+
+
+def test_the_database_refuses_a_shortest_session_without_a_longer_longest(conn: store.Connection) -> None:
+    conn.execute("SAVEPOINT bounds")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            "INSERT INTO items (id, title, flex_preset, preset_params, checkable, one_block_per_day, on_miss, max_chunk_min, min_chunk_min)"
+            " VALUES (%s, 'Bad', 'before_deadline', '{}', false, false, 'reschedule', 30, 60)",
+            (str(uuid4()),),
+        )
+    conn.execute("ROLLBACK TO SAVEPOINT bounds")
 
 
 def test_windows_are_not_stored(conn: store.Connection) -> None:
