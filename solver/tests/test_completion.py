@@ -222,8 +222,8 @@ def test_freed_time_merges_touching_sessions_and_skips_the_past() -> None:
 
 
 def test_the_next_subtask_with_a_later_session_is_offered() -> None:
-    first, second, third = subtask("Design"), subtask("Build"), subtask("Review")
-    blocks = [session(second, local(17, 10)), session(third, local(19, 10))]
-    assert projects.next_to_pull([first, second, third], first.id, blocks, local(18, 9)) == third
-    assert projects.next_to_pull([first, second, third], first.id, blocks, local(16, 9)) == second
-    assert projects.next_to_pull([first, second], first.id, blocks, local(18, 9)) is None
+    first, second, third = subtask("Design", completed_at=local(16, 9)), subtask("Build"), subtask("Review")
+    blocks = [session(first, local(19, 10)), session(second, local(17, 10)), session(third, local(19, 10))]
+    assert projects.next_to_pull([first, second, third], blocks, local(18, 9)) == third  # Design is done
+    assert projects.next_to_pull([first, second, third], blocks, local(16, 9)) == second
+    assert projects.next_to_pull([first, second], blocks, local(18, 9)) is None

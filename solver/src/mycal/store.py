@@ -1219,16 +1219,16 @@ def drop_proposal(conn: Connection) -> None:
 
 @dataclass(slots=True)
 class UndoAction:
-    """The last check-off (Part B), kept for its Undo toast: the user tables before it, and the version after."""
+    """The last check-off (Part B), kept for its Undo toast."""
 
     summary: str  # "Marked Write tests done"
-    snapshot: str  # the user tables before the check-off (see snapshot())
-    data_version: int  # the data version right after it; Undo refuses once that moved on
+    snapshot: str  # the rows it touched, before and after (see touched_rows), as JSON
+    data_version: int  # the data version right after it, for the record
     created_at: datetime  # UTC
 
 
 def save_undo(conn: Connection, summary: str, saved: str, data_version: int, moment: datetime) -> None:
-    """Keep `saved` (a snapshot taken before a check-off) as the user's one undo, replacing any older one."""
+    """Keep `saved` (what a check-off touched) as the user's one undo, replacing any older one."""
     conn.execute(
         """
         INSERT INTO undo_actions (summary, snapshot, data_version, created_at) VALUES (%s, %s, %s, %s)
@@ -1249,6 +1249,52 @@ def load_undo(conn: Connection) -> UndoAction | None:
 
 def drop_undo(conn: Connection) -> None:
     conn.execute("DELETE FROM undo_actions WHERE user_id = app_user()")
+
+
+def touched_rows(conn: Connection, item_ids: list[UUID], block_ids: list[UUID]) -> dict[str, dict[str, Any]]:
+    """The stored rows of these items and blocks, by id, as JSON values (a missing one is left out).
+
+    Taken before and after a check-off, so Undo can put back exactly what it changed, and only
+    while those rows are still as it left them. Two statements, however many rows.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    for table, ids in (("items", item_ids), ("blocks", block_ids)):
+        found = conn.execute(
+            f"SELECT id::text AS id, to_jsonb(t) AS row FROM {table} t WHERE t.user_id = app_user() AND t.id = ANY(%s)",
+            ([str(i) for i in ids],),
+        ).fetchall()
+        rows[table] = {r["id"]: r["row"] for r in found}
+    return rows
+
+
+def put_back(conn: Connection, before: dict[str, dict[str, Any]], block_ids: list[UUID]) -> None:
+    """Undo a check-off: the blocks in `block_ids` go back to their `before` rows (or go, if they had
+    none), and each item's completed_at goes back to its `before` value, the one item field a check-off
+    changes."""
+    conn.execute("DELETE FROM blocks WHERE user_id = app_user() AND id = ANY(%s)", ([str(i) for i in block_ids],))
+    conn.execute(
+        "INSERT INTO blocks SELECT * FROM jsonb_populate_recordset(NULL::blocks, %s) WHERE user_id = app_user()",
+        (json.dumps(list(before["blocks"].values())),),
+    )
+    conn.execute(
+        "UPDATE items t SET completed_at = r.completed_at FROM jsonb_populate_recordset(NULL::items, %s) r"
+        " WHERE t.id = r.id AND t.user_id = app_user()",
+        (json.dumps(list(before["items"].values())),),
+    )
+
+
+def set_completed(conn: Connection, item_id: UUID, moment: datetime | None) -> None:
+    """Mark an item done as a whole (Part B), or not done with None."""
+    conn.execute(
+        "UPDATE items SET completed_at = %s WHERE id = %s AND user_id = app_user()",
+        (_moment(moment) if moment else None, str(item_id)),
+    )
+
+
+def delete_blocks_by_id(conn: Connection, block_ids: list[UUID]) -> None:
+    """Delete these blocks in one statement."""
+    if block_ids:
+        conn.execute("DELETE FROM blocks WHERE user_id = app_user() AND id = ANY(%s)", ([str(i) for i in block_ids],))
 
 
 def set_notice(conn: Connection, notice: str | None) -> None:

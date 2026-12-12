@@ -50,6 +50,7 @@ timezone only for display.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from time import perf_counter
@@ -108,6 +109,7 @@ from mycal.planner import (
     WEEK as ONE_WEEK,
 )
 from mycal.settings import SolverSettings
+from mycal.checkins import finishable_early
 
 # A child of uvicorn's logger, so lines show in the server console at INFO
 # (uvicorn configures its loggers in the worker process, even with reload).
@@ -362,6 +364,19 @@ class BlockOut(BaseModel):
     deleted: bool = False  # a kept session of a deleted (archived) item, shown as a record only
     # "This session" can delete it alone (deletes_alone, with another session); the page also checks it has no answer yet.
     deletes_alone: bool = False
+    # Completion (Part B): checked off before its planned start (unchecking deletes it), its item marked
+    # done as a whole, and whether its circle can check it off now though it hasn't started.
+    early: bool = False
+    item_done: bool = False
+    finishable: bool = False
+
+
+class FreedOut(BaseModel):
+    """Time a check-off freed (Part B), for "Freed 1h Sat 2pm. Pull something earlier?". Nothing re-plans on its own."""
+
+    spans: list[SpanOut]  # the freed time from now on, merged, in order
+    minutes: int
+    pull: ItemRef | None = None  # the project's next subtask with a session after it, to offer pulling in
 
 
 class CheckInOut(BaseModel):
@@ -390,6 +405,8 @@ class CheckInIn(BaseModel):
     # Only when the missed part is caught up. Its week_start is the viewed week.
     catch_up: ItemIn | None = None
     propose: bool = False  # see ItemIn
+    # "Finished the whole subtask" (Part B): with Yes, the subtask is marked done and its sessions ahead go.
+    finish: bool = False
 
 
 class CheckInPreviewOut(BaseModel):
@@ -494,6 +511,9 @@ class WeekOut(BaseModel):
     # Block pairs in the week that overlap: double-booked fixed events, or a session given +15 min
     # that ran into one (Milestone 9). A proposal lists its own.
     overlaps: list[tuple[UUID, UUID]] = []
+    # Right after a check-off (Part B): the time it freed, and the Undo toast's text ("Marked Write tests done").
+    freed: FreedOut | None = None
+    undo: str | None = None
 
 
 
@@ -940,6 +960,10 @@ def check_in(block_id: UUID, request: CheckInIn, week: date) -> WeekOut:
 
     All or nothing, like adding an item: 422 with a sentence if the missed part
     can't go anywhere, and then nothing is saved.
+
+    A first Yes is a check-off (Part B): saved without re-planning, with Undo, and with the time
+    it frees (an early one, or one that finishes the subtask). It changes no work left to place:
+    an ended session counts as done until answered, and an early one is moved, not removed.
     """
     with database() as (conn, settings):
         moment = now()
@@ -948,6 +972,11 @@ def check_in(block_id: UUID, request: CheckInIn, week: date) -> WeekOut:
             raise HTTPException(status_code=404, detail=BLOCK_GONE)
         item = store.get_item(conn, block.item_id)
         assert item is not None  # blocks go with their item
+        if request.finish and (request.answer != "yes" or item.parent_id is None):
+            raise HTTPException(status_code=422, detail=FINISH_NEEDS_SUBTASK)
+        first_yes = request.answer == "yes" and block.status is BlockStatus.PLANNED and request.catch_up is None
+        if first_yes and not request.propose:
+            return _check_off_session(conn, settings, block, item, moment, week, request.finish)
         resolution = _resolve(conn, settings, block, item, request, moment)
         if request.catch_up is not None:
             if resolution.catch_up is None:
@@ -996,6 +1025,299 @@ def preview_check_in(block_id: UUID, request: CheckInIn) -> CheckInPreviewOut:
             preview.due_reason = why
             preview.recording = item.flex_preset is FlexPreset.EXACT
         return preview
+
+
+# Completion (Part B): checking off sessions and subtasks, Log time, Undo, and pulling work into freed time.
+# A check-off never re-plans: it frees time and offers to fill it. Unchecking puts work back through a new plan.
+
+
+UNDO_FOR = timedelta(minutes=10)
+NOTHING_TO_UNDO = "There's nothing to undo."
+UNDO_TOO_LATE = "It's too late to undo that. Uncheck it instead."
+UNDO_CHANGED = "Something changed since. Uncheck it instead."
+FINISH_NEEDS_SUBTASK = "Only a project's subtask can be finished as a whole, with Yes."
+NOT_A_SUBTASK = "Only a project's subtask can be marked done here."
+ALREADY_DONE = "It's already marked done."
+NOT_DONE = "It isn't marked done."
+NOTHING_TO_PULL = "It has no session after that time to pull in."
+PULL_TOO_LONG = "Its next session is longer than the freed time."
+
+
+@dataclass(slots=True)
+class _CheckOff:
+    """What a check-off writes, for saving it with its undo and working out the time it frees."""
+
+    summary: str  # "Marked Write tests done", the Undo toast's text
+    completed: dict[UUID, datetime | None]  # items whose completed_at changes, and to what
+    put: list[Block]  # blocks added or changed
+    gone: list[Block]  # blocks deleted
+    freed: list[Block]  # blocks at the times they held before (moved or deleted), for the freed time
+    item: Item  # the item checked off, for what to offer pulling in
+
+
+def _save_check_off(
+    conn: Connection, settings: SolverSettings, moment: datetime, week: date, off: _CheckOff
+) -> WeekOut:
+    """Write a check-off with no re-plan, keep its undo, and return the viewed week with the freed time.
+
+    The undo holds the rows it touched as they were before and after (store.touched_rows), not the
+    whole account: viewing an unplanned week saves its plan, and that must not block Undo.
+    """
+    _no_proposal_waiting(conn)
+    item_ids = list(off.completed)
+    block_ids = [b.id for b in off.put + off.gone]
+    before = store.touched_rows(conn, item_ids, block_ids)
+    store.put_blocks(conn, off.put)
+    store.delete_blocks_by_id(conn, [b.id for b in off.gone])
+    for item_id, at in off.completed.items():
+        store.set_completed(conn, item_id, at)
+    after = store.touched_rows(conn, item_ids, block_ids)
+    saved = {"before": before, "after": after, "items": [str(i) for i in item_ids], "blocks": [str(i) for i in block_ids]}
+    store.save_undo(conn, off.summary, json.dumps(saved), store.data_version(conn), moment)
+    log.info("%s", off.summary)
+    out = _view(conn, settings, week, moment)
+    return out.model_copy(update={"freed": _freed_out(conn, off, moment), "undo": off.summary})
+
+
+def _freed_out(conn: Connection, off: _CheckOff, moment: datetime) -> FreedOut | None:
+    """The time from now on that the check-off freed, and the project's next subtask to offer pulling in."""
+    spans = projects.freed_intervals(off.freed, moment)
+    if not spans:
+        return None
+    pull = None
+    if off.item.parent_id is not None and (project := store.get_item(conn, off.item.parent_id)) is not None:
+        subtasks = projects.ordered(project, store.list_subtasks(conn, project.id))
+        found = projects.next_to_pull(subtasks, store.list_blocks(conn), spans[0][1])
+        if found is not None:
+            pull = ItemRef(id=found.id, title=found.title, estimate_min=found.estimate_min)
+    return FreedOut(
+        spans=[SpanOut(start=start, end=end) for start, end in spans],
+        minutes=sum((end - start) // timedelta(minutes=1) for start, end in spans),
+        pull=pull,
+    )
+
+
+def _check_off_session(
+    conn: Connection, settings: SolverSettings, block: Block, item: Item, moment: datetime, week: date, finish: bool
+) -> WeekOut:
+    """A first Yes: the session done (moved back to when it was likely done, if early), saved without
+    re-planning. With `finish`, or when it was the last of a subtask's work, the subtask is done too,
+    and with `finish` its sessions ahead go."""
+    try:
+        resolution = checkins.resolve(conn, settings, block, item, checkins.Answer.YES, moment, any_day=True)
+    except checkins.Refused as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    done = resolution.block
+    blocks = [done if b.id == done.id else b for b in store.list_blocks(conn)]
+    gone: list[Block] = []
+    completed: dict[UUID, datetime | None] = {}
+    if item.parent_id is not None and item.completed_at is None:
+        if finish:
+            _, gone = projects.complete(item, blocks, moment)
+            completed[item.id] = moment
+        else:
+            estimate = effective_item(item, blocks, store.list_work_frames(conn), settings, moment).estimate_min or 0
+            if projects.finished_by_sessions(item, estimate, blocks):
+                completed[item.id] = moment
+    summary = f"Marked {item.title} done" if completed else f"Checked off {item.title}"
+    freed = ([block] if done.early else []) + gone
+    return _save_check_off(conn, settings, moment, week, _CheckOff(summary, completed, [done], gone, freed, item))
+
+
+def _subtask_or_422(conn: Connection, item_id: UUID) -> Item:
+    item = store.get_item(conn, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=ITEM_GONE)
+    if item.parent_id is None:
+        raise HTTPException(status_code=422, detail=NOT_A_SUBTASK)
+    return item
+
+
+@app.post("/api/items/{item_id}/complete")
+def complete_item(item_id: UUID, week: date) -> WeekOut:
+    """Mark a subtask done as a whole (the Projects checkbox): its sessions ahead go, with no re-plan."""
+    with database() as (conn, settings):
+        moment = now()
+        item = _subtask_or_422(conn, item_id)
+        if item.completed_at is not None:
+            raise HTTPException(status_code=422, detail=ALREADY_DONE)
+        _, gone = projects.complete(item, store.list_blocks(conn), moment)
+        off = _CheckOff(f"Marked {item.title} done", {item.id: moment}, [], gone, gone, item)
+        return _save_check_off(conn, settings, moment, week, off)
+
+
+@app.delete("/api/items/{item_id}/complete")
+def uncomplete_item(item_id: UUID, week: date) -> WeekOut:
+    """Uncheck a subtask: not done any more, and the work it has left goes back into planning as a new plan."""
+    with database() as (conn, settings):
+        moment = now()
+        _no_proposal_waiting(conn)
+        item = _subtask_or_422(conn, item_id)
+        if item.completed_at is None:
+            raise HTTPException(status_code=422, detail=NOT_DONE)
+        span = _planned_span(conn, settings, item, moment)
+        store.set_completed(conn, item.id, None)
+        _plan_again(conn, settings, span, moment, f"Plan {item.title} again")
+        return _view(conn, settings, week, moment)
+
+
+@app.post("/api/blocks/{block_id}/uncheck")
+def uncheck_block(block_id: UUID, week: date) -> WeekOut:
+    """Take back a session's Yes (see checkins.uncheck). Its subtask is no longer done, and work that
+    needs a place again goes back into planning as a new plan (saved right away if nothing moves)."""
+    with database() as (conn, settings):
+        moment = now()
+        _no_proposal_waiting(conn)
+        block, item = _block_and_item(conn, block_id)
+        try:
+            resolution = checkins.uncheck(conn, settings, block, item, moment)
+        except checkins.NeedsChoice as error:
+            raise HTTPException(status_code=422, detail="Answer its check-in again to pick what happens to it.") from error
+        except checkins.Refused as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        span = _planned_span(conn, settings, item, moment)
+        if resolution is None:
+            store.delete_blocks_by_id(conn, [block.id])
+        else:
+            checkins.apply(conn, [resolution])
+        if item.completed_at is not None:
+            store.set_completed(conn, item.id, None)
+            item = replace(item, completed_at=None)
+        waiting_again = resolution is not None and resolution.block.status is BlockStatus.PLANNED
+        if not waiting_again:  # an ended session waiting for its answer counts as done, so nothing moves
+            _plan_again(conn, settings, span, moment, f"Plan {item.title} again")
+        log.info("unchecked %r", item.title)
+        return _view(conn, settings, week, moment)
+
+
+def _planned_span(conn: Connection, settings: SolverSettings, item: Item, moment: datetime) -> tuple[date, date]:
+    """The weeks an uncheck re-plans: this one on, and the item's own."""
+    first = local_monday(moment, settings.timezone)
+    return first, max([first + (MAX_SPAN_WEEKS - 1) * ONE_WEEK, *weeks_touched(item, settings.timezone, moment)])
+
+
+def _plan_again(conn: Connection, settings: SolverSettings, span: tuple[date, date], moment: datetime, summary: str) -> None:
+    """After an uncheck (already saved), re-plan `span` as a new plan to accept or discard.
+
+    The stored plan is the baseline as it is, its work now without a session: planning a baseline
+    first would place that work there and show nothing moving. Saved right away when no block moves.
+    Discarding leaves the work without a session ("Not placed yet").
+    """
+    first, last = span
+    _change_and_plan(
+        conn, settings, lambda _: None, first, last, moment, log_name=summary, timed_out=CHANGE_TIMED_OUT,
+        broke=items_would_not_fit, propose=summary, save_if_only=set(), baseline=False,
+    )
+
+
+class LogIn(BaseModel):
+    minutes: int = Field(gt=0, le=24 * 60)
+
+
+@app.post("/api/items/{item_id}/log")
+def log_time(item_id: UUID, request: LogIn, week: date) -> WeekOut:
+    """Log time worked on a subtask outside its sessions: a done block ending now, kept as history.
+
+    Its sessions ahead shrink to the work left (projects.trim_sessions), with no re-plan; when no
+    work is left, the subtask is done.
+    """
+    with database() as (conn, settings):
+        moment = now()
+        item = _subtask_or_422(conn, item_id)
+        if item.completed_at is not None:
+            raise HTTPException(status_code=422, detail=ALREADY_DONE)
+        slot = settings.slot_min
+        end = slot_start(floor_slot(moment, slot), slot)
+        length = -(-request.minutes // slot) * slot  # on the slot grid; actual_min keeps what was typed
+        logged = Block(
+            item.id, end - timedelta(minutes=length), end, status=BlockStatus.DONE,
+            actual_min=request.minutes, completed_at=moment, logged=True,
+        )
+        blocks = store.list_blocks(conn) + [logged]
+        sized = effective_item(item, blocks, store.list_work_frames(conn), settings, moment)
+        ahead = projects.sessions_ahead(item.id, blocks, moment)
+        ahead_ids = {b.id for b in ahead}
+        keep = max(0, (sized.estimate_min or 0) - placed_min(item, [b for b in blocks if b.id not in ahead_ids]))
+        shortened, removed = projects.trim_sessions(ahead, keep, sized.min_chunk_min, slot)
+        old = {b.id: b for b in ahead}
+        freed = removed + [replace(old[b.id], start=b.end) for b in shortened]
+        completed: dict[UUID, datetime | None] = {item.id: moment} if keep == 0 else {}
+        summary = f"Logged {duration_text(request.minutes)} on {item.title}"
+        return _save_check_off(conn, settings, moment, week, _CheckOff(summary, completed, [logged, *shortened], removed, freed, item))
+
+
+class PullIn(BaseModel):
+    start: datetime  # the freed time
+    end: datetime
+    item_id: UUID  # whose next session after it moves in
+    propose: bool = True  # shown as a new plan when other sessions move; saved right away when none do
+
+
+@app.post("/api/freed/pull")
+def pull_in(request: PullIn, week: date) -> WeekOut:
+    """Move the item's next session after the freed time into it, locked there ("Pull in").
+
+    A splittable session longer than the freed time is split: a piece that fills it, and the rest,
+    both at least its shortest. Saved right away when nothing else moves, else a new plan.
+    """
+    with database() as (conn, settings):
+        moment = now()
+        item = store.get_item(conn, request.item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail=ITEM_GONE)
+        slot = settings.slot_min
+        start = max(request.start.astimezone(UTC), open_from_moment(moment, slot))
+        end = request.end.astimezone(UTC)
+        later = [b for b in projects.sessions_ahead(item.id, store.list_blocks(conn), moment) if b.start >= end]
+        if not later or end <= start:
+            raise HTTPException(status_code=422, detail=NOTHING_TO_PULL)
+        session = later[0]
+        length, room = session.end - session.start, end - start
+        sized = effective_item(item, store.list_blocks(conn), store.list_work_frames(conn), settings, moment)
+        shortest = timedelta(minutes=sized.min_chunk_min or 0)
+        if length <= room:
+            put = [replace(session, start=start, end=start + length, locked=True)]
+        elif sized.min_chunk_min is not None and room >= shortest and length - room >= shortest:
+            put = [Block(item.id, start, end, locked=True), replace(session, end=session.start + (length - room))]
+        else:
+            raise HTTPException(status_code=422, detail=PULL_TOO_LONG)
+        if (blocker := _in_the_way(conn, put[0], moment)) is not None:
+            raise HTTPException(status_code=422, detail=f"{blocker} is there already.")
+        summary = f"Pull in {item.title}"
+        weeks = weeks_of_blocks([session, *put], settings.timezone) + list(span_for_item(item, settings.timezone, moment))
+        first = max(min(weeks), local_monday(moment, settings.timezone))
+        held = _change_and_plan(
+            conn, settings, lambda target: store.put_blocks(target, put), first, max(first, max(weeks)), moment,
+            log_name=summary, timed_out=CHANGE_TIMED_OUT, broke=items_would_not_fit,
+            propose=summary if request.propose else None, save_if_only={b.id for b in put},
+        )
+        log.info("%s (%s)", summary, "proposed" if held else "saved")
+        return _view(conn, settings, week, moment)
+
+
+@app.post("/api/undo")
+def undo(week: date) -> WeekOut:
+    """Undo the last check-off: the rows it touched go back as they were, with no re-plan.
+
+    Refused (409) after UNDO_FOR, or once any of those rows changed since (uncheck instead then).
+    """
+    with database() as (conn, settings):
+        moment = now()
+        _no_proposal_waiting(conn)
+        action = store.load_undo(conn)
+        if action is None:
+            raise HTTPException(status_code=409, detail=NOTHING_TO_UNDO)
+        if moment - action.created_at > UNDO_FOR:
+            raise HTTPException(status_code=409, detail=UNDO_TOO_LATE)
+        saved = json.loads(action.snapshot)
+        item_ids = [UUID(i) for i in saved["items"]]
+        block_ids = [UUID(i) for i in saved["blocks"]]
+        if store.touched_rows(conn, item_ids, block_ids) != saved["after"]:
+            raise HTTPException(status_code=409, detail=UNDO_CHANGED)
+        store.put_back(conn, saved["before"], block_ids)
+        store.drop_undo(conn)
+        log.info("undid %s", action.summary)
+        return _view(conn, settings, week, moment)
 
 
 # Moving blocks by hand (Milestone 9)
@@ -1996,6 +2318,8 @@ class SubtaskOut(BaseModel):
     # unanswered (to answer late). With the local Monday of its week, as in a notification's link.
     check_in_block_id: UUID | None = None
     check_in_week: date | None = None
+    completed_at: datetime | None = None  # marked done as a whole, for "Done Thu, Dec 10" (Part B)
+    logged_min: int = 0  # time from Log time, part of done_min
 
 
 class ProjectOut(BaseModel):
@@ -2361,6 +2685,8 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
                 check_in_week=(
                     local_monday(progress.answerable_block.start, settings.timezone) if progress.answerable_block else None
                 ),
+                completed_at=subtask.completed_at,
+                logged_min=sum(b.actual_min or 0 for b in blocks if b.item_id == subtask.id and b.logged),
             )
         )
     due = project.deadline.astimezone(ZoneInfo(settings.timezone))
@@ -2861,6 +3187,7 @@ def _change_and_plan(
     propose: str | None = None,
     save_if_only: set[UUID] | None = None,
     save_if_only_items: set[UUID] | None = None,
+    baseline: bool = True,
 ) -> bool:
     """Apply `change` and re-plan [first..last], or raise HTTPException and change nothing.
 
@@ -2881,7 +3208,9 @@ def _change_and_plan(
     waits. With `save_if_only` too (block ids), it is saved right away
     instead when no other block changed and no work is left over (+15 min).
     `save_if_only_items` also leaves out every block of those items (a fixed
-    event's session is placed again with a new id).
+    event's session is placed again with a new id). Without `baseline`, the
+    span isn't planned before the change: the stored plan is compared as it is
+    (re-planning after an uncheck that was already saved).
 
     The savepoint holds row locks while the solver runs. Only the same
     user's requests could wait on them, and those already wait for the
@@ -2891,7 +3220,8 @@ def _change_and_plan(
     held: store.StoredProposal | None = None
     try:
         with store.trial(conn) as attempt:
-            _plan_baseline(conn, settings, first, last, moment)
+            if baseline:
+                _plan_baseline(conn, settings, first, last, moment)
             before = left_over_min(conn, settings, first, last, moment)
             blocks_before = store.list_blocks(conn, include_archived=True)
             change(conn)
@@ -3322,7 +3652,7 @@ def _week_out(conn: Connection, settings: SolverSettings, week_start: date, mome
     numbered: dict[UUID, list[UUID]] = {}  # "Session 2 of 3" counts only blocks that hold the work
     for b in every_block:
         sessions.setdefault(b.item_id, []).append(b.id)
-        if b.status in SESSION_STATUSES:
+        if b.status in SESSION_STATUSES and not b.logged:  # logged time isn't a session
             numbered.setdefault(b.item_id, []).append(b.id)
     session_of = {block_id: n for ids in numbered.values() for n, block_id in enumerate(ids, 1)}
     placed = {item_id: placed_min(items[item_id], every_block) for item_id in sessions}
@@ -3366,8 +3696,12 @@ def _week_out(conn: Connection, settings: SolverSettings, week_start: date, mome
                 deleted=b.item_id not in live,
                 deletes_alone=b.item_id in live and len(sessions[b.item_id]) > 1 and deletes_alone(items[b.item_id])
                 and _without_session(items[b.item_id], b, settings.timezone) is not None,
+                early=b.early,
+                item_done=items[b.item_id].completed_at is not None,
+                finishable=finishable_early(b, items[b.item_id], settings, moment, any_day=True),
             )
             for b in blocks
+            if not b.logged  # time from Log time is history, not a session on the calendar
         ],
         frames=[
             SpanOut(start=w.start, end=w.end)

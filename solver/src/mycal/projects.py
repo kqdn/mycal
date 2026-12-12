@@ -208,11 +208,12 @@ def freed_intervals(gone: list[Block], moment: datetime) -> list[Interval]:
     return merged
 
 
-def next_to_pull(subtasks: list[Item], done_id: UUID, blocks: list[Block], after: datetime) -> Item | None:
-    """What to offer for freed time: the first subtask in the project's order (`subtasks`), other than
-    the one just done, that isn't done and has a planned session starting at or after `after`."""
+def next_to_pull(subtasks: list[Item], blocks: list[Block], after: datetime) -> Item | None:
+    """What to offer for freed time: the first subtask in the project's order (`subtasks`, as stored
+    now) that isn't done and has a planned session starting at or after `after`. That can be the one
+    just checked off, when a later session of it is left."""
     for subtask in subtasks:
-        if subtask.id == done_id or subtask.completed_at is not None:
+        if subtask.completed_at is not None:
             continue
         if any(b.item_id == subtask.id and b.status is BlockStatus.PLANNED and b.start >= after for b in blocks):
             return subtask
