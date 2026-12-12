@@ -72,7 +72,7 @@ Blocks are positioned absolutely in their day column, inset 12px from the column
 
 | Block height | Shows |
 | --- | --- |
-| 40px or more (1 hour and longer) | Title on line 1, time range on line 2 |
+| 40px or more (1 hour and longer) | Title on line 1, time range on line 2, then " · 2 of 3" for one of an item's several sessions (Dec 12; not when squeezed beside an overlapping block, and the block's label says "session 2 of 3") |
 | 20 to 39px (30 and 45 min) | One line: "Title · 2:00pm" (start time only), padding 2px 8px |
 | Under 20px (15 min) | Title only at 11px with line-height 11px, no vertical padding (a 15 min block is 13px tall, 11px inside its borders) |
 
@@ -205,7 +205,7 @@ The popover is where an item's details and actions live. Milestone 3 has one act
 2. **When:** the block's day and time range, 13px, `--text`, for example "Tue, Nov 17, 2:00 to 2:30pm". A block that crosses midnight gives its full range: "Fri, Nov 20, 5:00pm to 2:00am (ends the next day)".
 3. **Kind and sessions:** one line in 12px `--text-muted`.
    - "Fixed", "Placed by the solver", or "Placed by you" for a session you moved (Milestone 9).
-   - If the item has more than one session, add where this one fits and how much of the work is placed, for example "Placed by the solver · Session 2 of 4 · 2h in all". When the placed minutes are less than the estimate (work that didn't fit, or not yet within planning range), say so instead: "Session 2 of 2 · 2h of 4h placed". "In all" is only for an item whose work is all placed. Sessions are counted across every week, in time order. The week response carries what this needs for each block: its session number, the item's session count, its placed minutes and its estimate.
+   - If the item has more than one session, add where this one fits and how much of the work is placed, for example "Placed by the solver · Session 2 of 4 · 2h in all". When the placed minutes are less than the estimate (work that didn't fit, or not yet within planning range), say so instead: "Session 2 of 2 · 2h of 4h placed". "In all" is only for an item whose work is all placed. Sessions are counted across every week, in time order, and only blocks that hold the work count: planned, done, partly done or waiting for a check-in. A missed block has no number (Dec 12), since its work went back to planning or was dropped. The week response carries what this needs for each block: its session number, the item's session count, its placed minutes and its estimate.
    - If the block has already started: "Already started", because the solver no longer moves it.
    - For an Unscheduled row instead of a block: its reason, the same text as the row ("1h won't fit before Fri 5pm"), or "Not scheduled: it has no times to go in yet" if it has none. Then its estimate, for example "· 15m".
    - **Due line:** a "before a deadline" item adds a line under the kind line, same style: "Due Fri, Nov 27, 5:59pm". Two weeks' homework from one series can share a week (work goes in the earliest week with room), and this tells them apart.
@@ -598,10 +598,14 @@ The prototype's Project screen, adapted to the desktop page. A project is work s
   1. **Title**, placeholder "Lab report".
   2. **Due**: date and time, as in Add item's "before a deadline". Hint: "Every subtask is planned before this."
   3. **Subtasks**: one row each, in order: a title input, a 184px length picker for its estimate, then three 32px icon buttons: move up, move down, remove. "Add subtask" (secondary, with a plus) adds an empty row. On a phone the title takes its own line, with the picker and buttons under it. Editing adds the hint "Removing a subtask deletes it. Sessions it already had stay as a record."
+     Under each row, a line of two 13px text buttons (Dec 12), each opening its fields in place on that line (wrapping on a narrow screen), so a row stays one line until you use them:
+     - **Split into sessions** opens "Sessions [shortest] to [longest]" (two 184px length pickers, 30m and 2h to start) and "One session" to close it again. Split, the planner picks how many sessions and how long each is, within those lengths, all before the subtask is due. Closed, it is one session. The lengths are kept while it's closed, so opening it again brings them back.
+     - **Set its own due date** opens "Due [date] [time]", starting at the project's due date and time, and "With the project" to close it. Closed, the subtask is due with the project.
+     A row that has a longest session but isn't split (set through Edit on one of its sessions) shows "Split into sessions" closed and keeps that longest session when saved.
   4. **In order** switch: "Each subtask starts after the one above it ends." Off by default.
   5. The total, "6h in all", as the summary line.
   6. Editing: "Delete project" with a confirm step: "Delete Lab report?" / "Its subtasks and their sessions ahead go. Sessions that already happened stay as a record."
-- **Errors:** "Give the project a title.", "Pick a due date and time.", "That deadline has already passed.", "Add at least one subtask.", and under a row, "Give it a title." and "Pick a length longer than 0 min.". A refusal from the server shows in the banner at the top of the body.
+- **Errors:** "Give the project a title.", "Pick a due date and time.", "That deadline has already passed.", "Add at least one subtask.", and under a row, "Give it a title.", "Pick a length longer than 0 min." (the estimate or a session length), "The shortest session can't be longer than the longest.", "Pick a due date and time.", "A subtask can't be due after its project." and "That deadline has already passed.". A refusal from the server shows in the banner at the top of the body.
 - **Saving:** the whole project goes as one change, so it comes back as one new plan. The page switches to Week, where the compare view shows it to accept or discard. While a new plan waits, New project and Edit project are disabled and a banner says "A new plan is waiting" / "Accept or discard it on the Week page before changing projects."
 - **Elsewhere:** a subtask's details popover adds "Part of Lab report", and its Today row reads "Lab report · 2h". A subtask is changed or deleted alone through its popover like any item.
 

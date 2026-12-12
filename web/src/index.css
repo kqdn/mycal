@@ -2382,6 +2382,36 @@ button.project-card:hover {
   flex-shrink: 0;
 }
 
+/* Under a subtask row: "Split into sessions" and "Set its own due date", each opening its fields in place. */
+.subtask-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  margin-top: 2px;
+}
+
+.subtask-options .text-button {
+  font-size: 13px;
+}
+
+.subtask-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.subtask-option .picker {
+  flex: 0 0 184px; /* as wide as the estimate's picker above */
+}
+
+.subtask-option-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
 .row-icon-button {
   width: 32px;
   height: var(--tap);

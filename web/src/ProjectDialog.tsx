@@ -9,6 +9,7 @@ import {
   hasErrors,
   moveRow,
   projectFormFrom,
+  rowErrorText,
   toProjectRequest,
   totalLine,
   validateProject,
@@ -238,9 +239,77 @@ export function ProjectDialog({ week, timezone, slotMin, editing, draft, onClose
                           </button>
                         </div>
                       </div>
-                      {(problem.title || problem.estimate) && (
-                        <p className="field-error">{[problem.title, problem.estimate].filter(Boolean).join(' ')}</p>
-                      )}
+                      <div className="subtask-options">
+                        {row.split ? (
+                          <div className="subtask-option" role="group" aria-label={`${name} sessions`}>
+                            <span className="subtask-option-label">Sessions</span>
+                            <DurationPicker
+                              label={`${name} shortest session`}
+                              invalid={problem.shortest !== undefined}
+                              step={slotMin ?? FALLBACK_STEP_MIN}
+                              value={row.shortest}
+                              onChange={(shortest) => updateRow(row.key, { shortest })}
+                            />
+                            <span className="subtask-option-label">to</span>
+                            <DurationPicker
+                              label={`${name} longest session`}
+                              invalid={problem.longest !== undefined}
+                              step={slotMin ?? FALLBACK_STEP_MIN}
+                              value={row.longest}
+                              onChange={(longest) => updateRow(row.key, { longest })}
+                            />
+                            <button type="button" className="text-button" onClick={() => updateRow(row.key, { split: false })}>
+                              One session
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => updateRow(row.key, { split: true, keptLongest: null })}
+                          >
+                            Split into sessions
+                          </button>
+                        )}
+                        {row.ownDue ? (
+                          <div className="subtask-option" role="group" aria-label={`${name} due`}>
+                            <span className="subtask-option-label">Due</span>
+                            <input
+                              type="date"
+                              aria-label={`${name} due date`}
+                              aria-invalid={problem.due ? true : undefined}
+                              className={problem.due ? 'time-input invalid' : 'time-input'}
+                              value={row.dueDate}
+                              onChange={(e) => updateRow(row.key, { dueDate: e.target.value as DateString })}
+                            />
+                            <ClockPicker
+                              label={`${name} due time`}
+                              invalid={problem.due !== undefined}
+                              step={slotMin ?? FALLBACK_STEP_MIN}
+                              value={row.dueTime}
+                              onChange={(dueTime) => updateRow(row.key, { dueTime })}
+                            />
+                            <button type="button" className="text-button" onClick={() => updateRow(row.key, { ownDue: false })}>
+                              With the project
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() =>
+                              updateRow(row.key, {
+                                ownDue: true,
+                                dueDate: row.dueDate || form.dueDate,
+                                dueTime: row.dueTime || form.dueTime,
+                              })
+                            }
+                          >
+                            Set its own due date
+                          </button>
+                        )}
+                      </div>
+                      {rowErrorText(problem) && <p className="field-error">{rowErrorText(problem)}</p>}
                     </li>
                   )
                 })}

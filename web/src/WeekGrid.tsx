@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type Poi
 import type { Block, Week } from './api'
 import { awaitsCheckIn, blockKind } from './checkIn'
 import { canDrag, dropAt } from './drag'
+import { sessionNumber } from './itemDetails'
 import { clickedLength } from './itemForm'
 import type { Arrow } from './proposal'
 import { centerScrollTop, initialScrollMinute, lanes, minutesToPx, pieces, slotAt, slotHasBegun, textMode, weekDates, type Lane, type Piece } from './layout'
@@ -454,7 +455,11 @@ function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, o
   // stays in the label and the changes card.
   const narrow = lane.lanes > 1 || phone
   const tagShown = tag && narrow && tag.arrow ? '' : tag?.text
-  const second = tag ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : <span className="block-time">{range12(start.minutes, end.minutes)}</span>
+  // "9:00–11:00am · 2 of 3" on a wide block of an item with several sessions; the popover says it in full.
+  const numbered = sessionNumber(block)
+  if (numbered) label += `, session ${numbered}`
+  const time = range12(start.minutes, end.minutes) + (numbered && !narrow ? ` · ${numbered}` : '')
+  const second = tag ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : <span className="block-time">{time}</span>
   const lock = block.locked ? <LockIcon /> : null
 
   return (

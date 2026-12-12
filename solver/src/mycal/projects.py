@@ -30,8 +30,19 @@ def in_order(project: Item) -> bool:
     return bool(project.preset_params.get("in_order", False))
 
 
-def subtask_item(project: Item, title: str, estimate_min: int, max_chunk_min: int | None, deadline: datetime | None) -> Item:
-    """A subtask: work before the project's deadline, or an earlier one of its own. Checkable, rescheduled if missed."""
+def subtask_item(
+    project: Item,
+    title: str,
+    estimate_min: int,
+    max_chunk_min: int | None,
+    deadline: datetime | None,
+    min_chunk_min: int | None = None,
+) -> Item:
+    """A subtask: work before the project's deadline, or an earlier one of its own. Checkable, rescheduled if missed.
+
+    With `min_chunk_min` (and `max_chunk_min`) it is splittable: the planner picks its sessions,
+    each from the shortest to the longest.
+    """
     assert project.deadline is not None
     due = project.deadline if deadline is None else min(deadline, project.deadline)
     return Item(
@@ -39,6 +50,7 @@ def subtask_item(project: Item, title: str, estimate_min: int, max_chunk_min: in
         FlexPreset.BEFORE_DEADLINE,
         estimate_min=estimate_min,
         max_chunk_min=max_chunk_min,
+        min_chunk_min=min_chunk_min,
         deadline=due,
         parent_id=project.id,
         checkable=True,

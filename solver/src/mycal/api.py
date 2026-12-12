@@ -324,6 +324,9 @@ async def readable_validation_error(request: Request, error: RequestValidationEr
     return JSONResponse(status_code=422, content={"detail": f"Check {field or 'the request'}: {first['msg']}."})
 
 
+SESSION_STATUSES = frozenset({BlockStatus.PLANNED, BlockStatus.DONE, BlockStatus.PARTIAL, BlockStatus.UNANSWERED})
+
+
 class BlockOut(BaseModel):
     id: UUID
     item_id: UUID
@@ -332,7 +335,9 @@ class BlockOut(BaseModel):
     end: datetime
     fixed: bool  # an exact event, not work the solver placed
     locked: bool = False  # moved by hand: the planner keeps it where it is (Milestone 9)
-    # The item's sessions in every week, in start order, for "Session 2 of 4".
+    # "Session 2 of 4": the item's sessions in every week, in start order, counting only blocks that
+    # hold its work (planned, done, partly done, or waiting for a check-in). A missed block is session
+    # 0: its work went back to planning (or was dropped), so it has no number.
     session: int
     sessions: int
     placed_min: int  # minutes of the item's work placed so far, in every week
@@ -1917,11 +1922,17 @@ def repeat_out(series: Series) -> RepeatOut:
 
 
 class SubtaskIn(BaseModel):
-    """A subtask as the project dialog collects it. Its deadline is the project's unless one is given (it can only be earlier)."""
+    """A subtask as the project dialog collects it. Its deadline is the project's unless one is given (it can only be earlier).
+
+    With `min_chunk_min` it is split into sessions the planner picks, each from min_chunk_min to
+    max_chunk_min long (both needed). With only max_chunk_min, it is split evenly into the fewest
+    sessions of at most that length; with neither, it is one session.
+    """
 
     title: str
     estimate_min: int | None = None
     max_chunk_min: int | None = None
+    min_chunk_min: int | None = None
     deadline_date: date | None = None
     deadline_time: time | None = None
 
@@ -1972,6 +1983,10 @@ class SubtaskOut(BaseModel):
     done: bool  # all of its work is done
     deadline: datetime
     own_deadline: bool  # due before the project is
+    deadline_date: date  # its deadline, local, for the dialog's Due field (shown only when own_deadline)
+    deadline_time: time
+    max_chunk_min: int | None = None  # its longest session as stored (not rounded to the slot grid)
+    min_chunk_min: int | None = None  # its shortest session; set means splittable
     next_start: datetime | None = None  # its next session that hasn't ended
     next_end: datetime | None = None
     locked: bool = False  # that session was placed by hand
@@ -2198,6 +2213,7 @@ def _edited_subtasks(
                 title=built.title,
                 estimate_min=built.estimate_min,
                 max_chunk_min=built.max_chunk_min,
+                min_chunk_min=built.min_chunk_min,
                 deadline=built.deadline if own else old.deadline,
             )
         )
@@ -2243,7 +2259,17 @@ def _subtask(request: SubtaskIn, project: Item, settings: SolverSettings, moment
     item = to_item(form, settings, moment)
     if own and item.deadline is not None and item.deadline > project.deadline:
         raise Invalid("A subtask can't be due after its project.")
-    return projects.subtask_item(project, item.title, item.estimate_min or 0, item.max_chunk_min, item.deadline if own else None)
+    shortest = request.min_chunk_min
+    if shortest is not None:
+        if item.max_chunk_min is None:
+            raise Invalid("Pick a longest session.")
+        if shortest <= 0:
+            raise Invalid("Pick a shortest session.")
+        if shortest > item.max_chunk_min:
+            raise Invalid("The shortest session can't be longer than the longest.")
+    return projects.subtask_item(
+        project, item.title, item.estimate_min or 0, item.max_chunk_min, item.deadline if own else None, shortest
+    )
 
 
 def _change_project_and_plan(
@@ -2308,6 +2334,7 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
         progress = projects.subtask_progress(subtask, estimate, blocks, moment)
         nxt = progress.next_block
         missing = left.get(subtask.id)
+        subtask_due = (subtask.deadline or project.deadline).astimezone(ZoneInfo(settings.timezone))
         out.append(
             SubtaskOut(
                 id=subtask.id,
@@ -2317,6 +2344,10 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
                 done=progress.done,
                 deadline=subtask.deadline or project.deadline,
                 own_deadline=subtask.deadline is not None and subtask.deadline < project.deadline,
+                deadline_date=subtask_due.date(),
+                deadline_time=subtask_due.time(),
+                max_chunk_min=subtask.max_chunk_min,
+                min_chunk_min=subtask.min_chunk_min,
                 next_start=nxt.start if nxt else None,
                 next_end=nxt.end if nxt else None,
                 locked=bool(nxt and nxt.locked),
@@ -2920,10 +2951,16 @@ def _edited(old: Item, new: Item) -> Item:
         deadline = new.deadline
     else:
         deadline = None if old.flex_preset is FlexPreset.BEFORE_DEADLINE else old.deadline
+    # The dialog has no shortest session: a splittable item stays splittable while it keeps a
+    # longest session, its shortest capped at that.
+    shortest = None
+    if old.min_chunk_min is not None and new.max_chunk_min is not None:
+        shortest = min(old.min_chunk_min, new.max_chunk_min)
     return replace(
         new,
         id=old.id,
         deadline=deadline,
+        min_chunk_min=shortest,
         parent_id=old.parent_id,
         depends_on=old.depends_on,
         catch_up_of=old.catch_up_of,
@@ -3274,8 +3311,12 @@ def _week_out(conn: Connection, settings: SolverSettings, week_start: date, mome
         if b.status is not BlockStatus.PLANNED or b.start <= moment:  # what archive_item keeps
             kept[b.item_id] = kept.get(b.item_id, 0) + 1
     sessions: dict[UUID, list[UUID]] = {}
+    numbered: dict[UUID, list[UUID]] = {}  # "Session 2 of 3" counts only blocks that hold the work
     for b in every_block:
         sessions.setdefault(b.item_id, []).append(b.id)
+        if b.status in SESSION_STATUSES:
+            numbered.setdefault(b.item_id, []).append(b.id)
+    session_of = {block_id: n for ids in numbered.values() for n, block_id in enumerate(ids, 1)}
     placed = {item_id: placed_min(items[item_id], every_block) for item_id in sessions}
     stored_series = {s.id: s for s in store.list_series(conn)}
     acks = store.shortfall_acks(conn)
@@ -3297,8 +3338,8 @@ def _week_out(conn: Connection, settings: SolverSettings, week_start: date, mome
                 end=b.end,
                 fixed=items[b.item_id].flex_preset is FlexPreset.EXACT,
                 locked=b.locked,
-                session=sessions[b.item_id].index(b.id) + 1,
-                sessions=len(sessions[b.item_id]),
+                session=session_of.get(b.id, 0),
+                sessions=len(numbered.get(b.item_id, [])),
                 placed_min=placed[b.item_id],
                 estimate_min=items[b.item_id].estimate_min,
                 editable=b.item_id in live and editable(items[b.item_id]),

@@ -10,7 +10,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from mycal import Block, Constraint, FlexPreset, Item, api, store
+from mycal import Block, BlockStatus, Constraint, FlexPreset, Item, OnMiss, api, store
 from mycal.importer import import_week
 from mycal.solve import solve
 
@@ -567,6 +567,24 @@ def test_sessions_are_counted_across_weeks(db: store.Connection, client: TestCli
 
     assert (first["session"], second["session"], first["sessions"], second["sessions"]) == (1, 2, 2, 2)
     assert (second["placed_min"], second["estimate_min"]) == (120, 120)
+
+
+def test_a_missed_block_has_no_session_number(db: store.Connection, client: TestClient) -> None:
+    # A missed hour, rescheduled, then its two sessions: "Session 1 of 2" and "2 of 2", the miss unnumbered.
+    conn = store.connect()
+    report = Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=120, max_chunk_min=60, deadline=pacific(27, 17, month=11))
+    store.put_item(conn, report)
+    missed = Block(
+        report.id, pacific(16, 9, month=11), pacific(16, 10, month=11), status=BlockStatus.MISSED,
+        actual_min=0, missed_action=OnMiss.RESCHEDULE, completed_at=pacific(16, 10, month=11),
+    )
+    store.put_blocks(conn, [missed])
+    store.clear_plans(conn)
+
+    report_blocks = blocks_titled(get(client), "Report") + blocks_titled(get(client, WEEK_2), "Report")
+    numbers = sorted((b["session"], b["sessions"]) for b in report_blocks)
+    assert numbers == [(0, 2), (1, 2), (2, 2)]
+    assert next(b for b in report_blocks if b["id"] == str(missed.id))["session"] == 0
 
 
 def test_work_that_does_not_fit_shows_less_placed_than_estimated(db: store.Connection, client: TestClient) -> None:

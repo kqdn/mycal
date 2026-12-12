@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ProjectOut, SubtaskOut } from './api'
 import {
   emptyProjectForm,
+  emptyRow,
   hasErrors,
   moveRow,
   progressLines,
@@ -13,6 +14,7 @@ import {
   totalLine,
   validateProject,
   type ProjectForm,
+  type SubtaskRow,
 } from './projectForm'
 
 const LA = 'America/Los_Angeles'
@@ -27,6 +29,10 @@ function subtask(changes: Partial<SubtaskOut>): SubtaskOut {
     done: false,
     deadline: '2026-11-21T01:00:00Z', // Fri 5pm
     own_deadline: false,
+    deadline_date: '2026-11-20',
+    deadline_time: '17:00:00',
+    max_chunk_min: null,
+    min_chunk_min: null,
     next_start: null,
     next_end: null,
     locked: false,
@@ -53,6 +59,10 @@ function project(changes: Partial<ProjectOut>): ProjectOut {
   }
 }
 
+function row(changes: Partial<SubtaskRow>): SubtaskRow {
+  return { ...emptyRow(), ...changes }
+}
+
 function filled(): ProjectForm {
   return {
     title: 'Lab report',
@@ -60,8 +70,8 @@ function filled(): ProjectForm {
     dueTime: '17:00',
     inOrder: true,
     subtasks: [
-      { key: 'a', id: 's1', title: 'Design', estimate: '2h' },
-      { key: 'b', id: null, title: ' Build ', estimate: '1h 30m' },
+      row({ key: 'a', id: 's1', title: 'Design', estimate: '2h' }),
+      row({ key: 'b', id: null, title: ' Build ', estimate: '1h 30m' }),
     ],
   }
 }
@@ -90,7 +100,7 @@ describe('the project form', () => {
 
   it('checks the title, the deadline and every subtask', () => {
     expect(hasErrors(validateProject(filled(), NOW, LA))).toBe(false)
-    const bad = { ...filled(), title: ' ', dueDate: '2026-11-13', subtasks: [{ key: 'x', id: null, title: '', estimate: 'soon' }] }
+    const bad = { ...filled(), title: ' ', dueDate: '2026-11-13', subtasks: [row({ key: 'x', title: '', estimate: 'soon' })] }
     expect(validateProject(bad, NOW, LA)).toEqual({
       title: 'Give the project a title.',
       due: 'That deadline has already passed.',
@@ -100,18 +110,67 @@ describe('the project form', () => {
     expect(validateProject({ ...filled(), dueDate: '2026-11-13' }, NOW, LA, true).due).toBeUndefined()
   })
 
-  it('sends the subtasks in order, existing ones by id', () => {
+  it('sends the subtasks in order, existing ones by id and due with the project', () => {
     expect(toProjectRequest(filled())).toEqual({
       title: 'Lab report',
       deadline_date: '2026-11-20',
       deadline_time: '17:00',
       in_order: true,
       subtasks: [
-        { id: 's1', title: 'Design', estimate_min: 120 },
-        { title: 'Build', estimate_min: 90 },
+        {
+          id: 's1', title: 'Design', estimate_min: 120, max_chunk_min: null, min_chunk_min: null,
+          deadline_date: '2026-11-20', deadline_time: '17:00',
+        },
+        { title: 'Build', estimate_min: 90, max_chunk_min: null, min_chunk_min: null },
       ],
     })
     expect(totalLine(filled())).toBe('3h 30m in all')
+  })
+
+  it('fills in session lengths and an own due date, and sends them back', () => {
+    const editing = project({
+      subtasks: [
+        subtask({ min_chunk_min: 45, max_chunk_min: 90 }),
+        subtask({ id: 's2', title: 'Build', max_chunk_min: 60, own_deadline: true, deadline_date: '2026-11-18', deadline_time: '12:00:00' }),
+      ],
+    })
+    const form = projectFormFrom(editing)
+    const [design, build] = form.subtasks
+    expect([design.split, design.shortest, design.longest, design.keptLongest]).toEqual([true, '45m', '1h 30m', null])
+    expect([build.split, build.shortest, build.longest, build.keptLongest]).toEqual([false, '30m', '2h', 60])
+    expect([build.ownDue, build.dueDate, build.dueTime]).toEqual([true, '2026-11-18', '12:00'])
+
+    const [designOut, buildOut] = toProjectRequest(form).subtasks
+    expect([designOut.min_chunk_min, designOut.max_chunk_min]).toEqual([45, 90])
+    // A longest session set on its own sessions stays, so saving the project never clears it.
+    expect([buildOut.min_chunk_min, buildOut.max_chunk_min, buildOut.deadline_date, buildOut.deadline_time]).toEqual([
+      null, 60, '2026-11-18', '12:00',
+    ])
+  })
+
+  it('sends a split row with its lengths and a new row due earlier with its own date', () => {
+    const form = { ...filled(), subtasks: [row({ key: 'n', title: 'Build', estimate: '3h', split: true, ownDue: true, dueDate: '2026-11-19', dueTime: '09:00' })] }
+    expect(toProjectRequest(form).subtasks).toEqual([
+      { title: 'Build', estimate_min: 180, max_chunk_min: 120, min_chunk_min: 30, deadline_date: '2026-11-19', deadline_time: '09:00' },
+    ])
+  })
+
+  it('checks session lengths and an own due date', () => {
+    const rows = [
+      row({ key: 'short', title: 'A', estimate: '1h', split: true, shortest: '2h', longest: '1h' }),
+      row({ key: 'blank', title: 'B', estimate: '1h', split: true, shortest: '', longest: 'x' }),
+      row({ key: 'late', title: 'C', estimate: '1h', ownDue: true, dueDate: '2026-11-21', dueTime: '09:00' }),
+      row({ key: 'past', title: 'D', estimate: '1h', ownDue: true, dueDate: '2026-11-15', dueTime: '09:00' }),
+      row({ key: 'none', title: 'E', estimate: '1h', ownDue: true }),
+      row({ key: 'off', title: 'F', estimate: '1h', split: false, shortest: '', ownDue: false, dueDate: '2026-11-21', dueTime: '09:00' }),
+    ]
+    expect(validateProject({ ...filled(), subtasks: rows }, NOW, LA).rows).toEqual({
+      short: { shortest: "The shortest session can't be longer than the longest." },
+      blank: { shortest: 'Pick a length longer than 0 min.', longest: 'Pick a length longer than 0 min.' },
+      late: { due: "A subtask can't be due after its project." },
+      past: { due: 'That deadline has already passed.' },
+      none: { due: 'Pick a due date and time.' },
+    })
   })
 })
 

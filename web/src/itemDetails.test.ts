@@ -7,6 +7,7 @@ import {
   kindLine,
   occurrenceChoice,
   popoverPosition,
+  sessionNumber,
   skipLine,
   unscheduledLine,
   weekAfterDelete,
@@ -77,6 +78,15 @@ describe('kindLine', () => {
     )
     expect(kindLine(block({ session: 2, sessions: 2, placed_min: 120, estimate_min: 240 }), BEFORE)).toBe(
       'Placed by the solver · Session 2 of 2 · 2h of 4h placed',
+    )
+  })
+
+  it('gives a missed block no session number', () => {
+    expect(sessionNumber({ session: 2, sessions: 3 })).toBe('2 of 3')
+    expect(sessionNumber({ session: 0, sessions: 3 })).toBe('')
+    expect(sessionNumber({ session: 1, sessions: 1 })).toBe('')
+    expect(kindLine(block({ session: 0, sessions: 2, placed_min: 120, estimate_min: 120 }), BEFORE)).toBe(
+      'Placed by the solver · 2h in all',
     )
   })
 

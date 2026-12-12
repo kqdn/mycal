@@ -2,7 +2,7 @@
 // the Projects page shows. ProjectDialog.tsx and ProjectsPage.tsx only render this.
 // See web/DESIGN.md, "Projects".
 
-import type { ProjectOut, ProjectRequest, SubtaskOut } from './api'
+import type { ProjectOut, ProjectRequest, SubtaskOut, SubtaskRequest } from './api'
 import { parseDuration, PICK_LENGTH } from './itemForm'
 import { addDays, dayName, estimateLabel, time12, toLocal, weekdayShort, type DateString } from './time'
 
@@ -12,7 +12,20 @@ export interface SubtaskRow {
   id: string | null
   title: string
   estimate: string // "2h", "45m"
+  split: boolean // split into sessions the planner picks, each from `shortest` to `longest`
+  shortest: string // same format; kept while split is off, so turning it back on restores them
+  longest: string
+  // A longest session set elsewhere (Edit on one of its sessions) on a subtask that isn't split:
+  // sent back as is, so saving the project never clears it.
+  keptLongest: number | null
+  ownDue: boolean // due before the project, at dueDate and dueTime
+  dueDate: DateString | ''
+  dueTime: string // "HH:MM"
 }
+
+/** A split subtask's session lengths before you change them. */
+export const DEFAULT_SHORTEST = '30m'
+export const DEFAULT_LONGEST = '2h'
 
 export interface ProjectForm {
   title: string
@@ -22,19 +35,39 @@ export interface ProjectForm {
   subtasks: SubtaskRow[]
 }
 
+export interface RowErrors {
+  title?: string
+  estimate?: string
+  shortest?: string
+  longest?: string
+  due?: string
+}
+
 export interface ProjectErrors {
   title?: string
   due?: string
   list?: string // about the list as a whole
-  rows?: Record<string, { title?: string; estimate?: string }>
+  rows?: Record<string, RowErrors>
 }
 
 let nextKey = 0
 
-/** A new empty subtask row. */
+/** A new empty subtask row: one session, due with the project. */
 export function emptyRow(): SubtaskRow {
   nextKey += 1
-  return { key: `new-${nextKey}`, id: null, title: '', estimate: '' }
+  return {
+    key: `new-${nextKey}`,
+    id: null,
+    title: '',
+    estimate: '',
+    split: false,
+    shortest: DEFAULT_SHORTEST,
+    longest: DEFAULT_LONGEST,
+    keptLongest: null,
+    ownDue: false,
+    dueDate: '',
+    dueTime: '',
+  }
 }
 
 /** A new project's form: due a week from today at 11:59pm, with one empty subtask. */
@@ -48,7 +81,22 @@ export function projectFormFrom(project: ProjectOut): ProjectForm {
     dueDate: project.deadline_date,
     dueTime: project.deadline_time.slice(0, 5),
     inOrder: project.in_order,
-    subtasks: project.subtasks.map((s) => ({ key: s.id, id: s.id, title: s.title, estimate: estimateLabel(s.estimate_min) })),
+    subtasks: project.subtasks.map((s) => {
+      const split = s.min_chunk_min !== null && s.max_chunk_min !== null
+      return {
+        key: s.id,
+        id: s.id,
+        title: s.title,
+        estimate: estimateLabel(s.estimate_min),
+        split,
+        shortest: split ? estimateLabel(s.min_chunk_min!) : DEFAULT_SHORTEST,
+        longest: split ? estimateLabel(s.max_chunk_min!) : DEFAULT_LONGEST,
+        keptLongest: split ? null : s.max_chunk_min,
+        ownDue: s.own_deadline,
+        dueDate: s.own_deadline ? s.deadline_date : '',
+        dueTime: s.own_deadline ? s.deadline_time.slice(0, 5) : '',
+      }
+    }),
   }
 }
 
@@ -73,13 +121,38 @@ export function validateProject(form: ProjectForm, now: string, timezone: string
   if (form.subtasks.length === 0) errors.list = 'Add at least one subtask.'
   const rows: NonNullable<ProjectErrors['rows']> = {}
   for (const row of form.subtasks) {
-    const problem: { title?: string; estimate?: string } = {}
-    if (!row.title.trim()) problem.title = 'Give it a title.'
-    if (parseDuration(row.estimate) === null) problem.estimate = PICK_LENGTH
-    if (problem.title || problem.estimate) rows[row.key] = problem
+    const problem = rowErrors(row, form, now, timezone)
+    if (Object.keys(problem).length > 0) rows[row.key] = problem
   }
   if (Object.keys(rows).length > 0) errors.rows = rows
   return errors
+}
+
+function rowErrors(row: SubtaskRow, form: ProjectForm, now: string, timezone: string): RowErrors {
+  const problem: RowErrors = {}
+  if (!row.title.trim()) problem.title = 'Give it a title.'
+  if (parseDuration(row.estimate) === null) problem.estimate = PICK_LENGTH
+  if (row.split) {
+    const shortest = parseDuration(row.shortest)
+    const longest = parseDuration(row.longest)
+    if (shortest === null) problem.shortest = PICK_LENGTH
+    if (longest === null) problem.longest = PICK_LENGTH
+    if (shortest !== null && longest !== null && shortest > longest) {
+      problem.shortest = "The shortest session can't be longer than the longest."
+    }
+  }
+  if (row.ownDue) {
+    if (!row.dueDate || !row.dueTime) problem.due = 'Pick a due date and time.'
+    else if (form.dueDate && form.dueTime && `${row.dueDate}T${row.dueTime}` > `${form.dueDate}T${form.dueTime}`) {
+      problem.due = "A subtask can't be due after its project."
+    } else if (isPast(row.dueDate, row.dueTime, now, timezone)) problem.due = 'That deadline has already passed.'
+  }
+  return problem
+}
+
+/** Every message about a row, for the one error line under it. */
+export function rowErrorText(problem: RowErrors): string {
+  return [problem.title, problem.estimate, problem.shortest, problem.longest, problem.due].filter(Boolean).join(' ')
 }
 
 export function hasErrors(errors: ProjectErrors): boolean {
@@ -92,18 +165,28 @@ function isPast(date: DateString, time: string, now: string, timezone: string): 
   return date < current.date || (date === current.date && h * 60 + m <= current.minutes)
 }
 
-/** The request for a valid form: the subtasks in the order shown. */
+/**
+ * The request for a valid form: the subtasks in the order shown, each with its session lengths and due
+ * time as shown. An existing subtask due with the project is sent the project's due time, which clears
+ * an own deadline it had (a subtask can't be due after its project, so the server keeps the earlier).
+ */
 export function toProjectRequest(form: ProjectForm): ProjectRequest {
   return {
     title: form.title.trim(),
     deadline_date: form.dueDate,
     deadline_time: form.dueTime,
     in_order: form.inOrder,
-    subtasks: form.subtasks.map((row) => ({
-      ...(row.id ? { id: row.id } : {}),
-      title: row.title.trim(),
-      estimate_min: parseDuration(row.estimate),
-    })),
+    subtasks: form.subtasks.map((row): SubtaskRequest => {
+      const due = row.ownDue ? { date: row.dueDate, time: row.dueTime } : row.id ? { date: form.dueDate, time: form.dueTime } : null
+      return {
+        ...(row.id ? { id: row.id } : {}),
+        title: row.title.trim(),
+        estimate_min: parseDuration(row.estimate),
+        max_chunk_min: row.split ? parseDuration(row.longest) : row.keptLongest,
+        min_chunk_min: row.split ? parseDuration(row.shortest) : null,
+        ...(due ? { deadline_date: due.date as DateString, deadline_time: due.time } : {}),
+      }
+    }),
   }
 }
 

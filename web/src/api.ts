@@ -16,7 +16,8 @@ export interface Block {
   end: string
   fixed: boolean // an exact event, not work the solver placed
   locked: boolean // moved by hand: the planner keeps it where it is (Milestone 9)
-  // The item's sessions in every week, in start order: "Session 2 of 4".
+  // The item's sessions in every week, in start order: "Session 2 of 4". Only blocks holding its work
+  // count; a missed block is session 0 and shows no number.
   session: number
   sessions: number
   placed_min: number // the item's minutes placed so far, in every week
@@ -509,6 +510,10 @@ export interface SubtaskOut {
   done: boolean
   deadline: string // UTC ISO
   own_deadline: boolean // due before the project is
+  deadline_date: DateString // its deadline, local, for the dialog's Due field (shown only when own_deadline)
+  deadline_time: string // "HH:MM:SS"
+  max_chunk_min: number | null // its longest session
+  min_chunk_min: number | null // its shortest session; set means split into sessions the planner picks
   next_start: string | null // its next session that hasn't ended
   next_end: string | null
   locked: boolean // that session was placed by hand
@@ -531,11 +536,18 @@ export interface ProjectOut {
   at_risk: boolean
 }
 
-/** A subtask in a project request: an existing one by id, or a new one. */
+/**
+ * A subtask in a project request: an existing one by id, or a new one. Without a deadline a new one is due
+ * with the project and an existing one keeps its own; the dialog always sends one for existing rows.
+ */
 export interface SubtaskRequest {
   id?: string
   title: string
   estimate_min: number | null
+  max_chunk_min?: number | null
+  min_chunk_min?: number | null
+  deadline_date?: DateString
+  deadline_time?: string
 }
 
 /** POST /api/projects and PUT /api/projects/{id}: the whole project, its subtasks in order. */

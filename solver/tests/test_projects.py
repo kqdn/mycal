@@ -242,6 +242,11 @@ def test_a_project_needs_a_title_and_a_deadline_ahead(client: TestClient) -> Non
         (lab(subtasks=[{"title": "Design"}]), "Add an estimate, like 45m or 1h 30m."),
         (lab(subtasks=[{"title": "Design", "estimate_min": 60, "deadline_date": "2026-11-21", "deadline_time": "09:00:00"}]),
          "A subtask can't be due after its project."),
+        (lab(subtasks=[{"title": "Design", "estimate_min": 120, "min_chunk_min": 30}]), "Pick a longest session."),
+        (lab(subtasks=[{"title": "Design", "estimate_min": 120, "min_chunk_min": 0, "max_chunk_min": 60}]),
+         "Pick a shortest session."),
+        (lab(subtasks=[{"title": "Design", "estimate_min": 120, "min_chunk_min": 90, "max_chunk_min": 60}]),
+         "The shortest session can't be longer than the longest."),
     ):
         response = client.post(f"/api/projects?week={WEEK}", json=request)
         assert response.status_code == 422, request
@@ -311,6 +316,60 @@ def test_lowering_a_subtask_after_more_time_takes_the_extra_back(client: TestCli
     trimmed = next(b for b in shown["blocks"] if b["id"] == design["id"])
     assert (trimmed["end"], trimmed["locked"]) == (design["end"], True)  # back where it ended
     assert not any(design["id"] in pair for pair in shown["overlaps"])
+
+
+def test_a_splittable_subtask_gets_sessions_within_its_lengths(client: TestClient) -> None:
+    request = lab(in_order=False)
+    request["subtasks"][1] = {"title": "Build", "estimate_min": 180, "min_chunk_min": 30, "max_chunk_min": 120}
+    week = added(client, request)
+
+    lengths = [(when(b["end"]) - when(b["start"])).seconds // 60 for b in blocks_of(week, "Build")]
+    assert sum(lengths) == 180 and all(30 <= n <= 120 for n in lengths)
+    build = the_project(client)["subtasks"][1]
+    assert (build["min_chunk_min"], build["max_chunk_min"]) == (30, 120)
+    numbers = [(b["session"], b["sessions"]) for b in blocks_of(week, "Build")]
+    assert numbers == [(n, len(lengths)) for n in range(1, len(lengths) + 1)]
+
+
+def test_an_edit_keeps_or_changes_session_lengths_and_due_as_sent(client: TestClient) -> None:
+    request = lab(in_order=False)
+    request["subtasks"][0] |= {"deadline_date": "2026-11-18", "deadline_time": "12:00:00"}
+    request["subtasks"][1] |= {"min_chunk_min": 30}
+    added(client, request)
+    project = the_project(client)
+    design, build, write = project["subtasks"]
+    assert (design["deadline_date"], design["deadline_time"]) == ("2026-11-18", "12:00:00")
+    assert (write["deadline_date"], write["deadline_time"], write["own_deadline"]) == ("2026-11-20", "17:00:00", False)
+
+    # The dialog sends every row back as shown: Build no longer splittable, Design due with the project.
+    edit = {
+        "title": "Lab report", "deadline_date": "2026-11-20", "deadline_time": "17:00:00", "in_order": False,
+        "subtasks": [
+            {"id": design["id"], "title": "Design", "estimate_min": 120, "deadline_date": "2026-11-20", "deadline_time": "17:00:00"},
+            {"id": build["id"], "title": "Build", "estimate_min": 180, "max_chunk_min": 90},
+            {"id": write["id"], "title": "Write up", "estimate_min": 60},
+        ],
+    }
+    response = client.put(f"/api/projects/{project['id']}?week={WEEK}", json=edit)
+    assert response.status_code == 200, response.text
+
+    design, build, _ = the_project(client)["subtasks"]
+    assert design["own_deadline"] is False
+    assert (build["min_chunk_min"], build["max_chunk_min"]) == (None, 90)
+
+
+def test_the_item_dialog_keeps_a_subtask_splittable(client: TestClient) -> None:
+    request = lab(in_order=False)
+    request["subtasks"][1] |= {"min_chunk_min": 60}  # Build: 60m to 90m sessions
+    added(client, request)
+    build_id = the_project(client)["subtasks"][1]["id"]
+    form = client.get(f"/api/items/{build_id}").json()
+    edit = form | {"week_start": WEEK, "max_chunk_min": 45}
+    response = client.put(f"/api/items/{build_id}?week={WEEK}", json=edit)
+    assert response.status_code == 200, response.text
+
+    build = the_project(client)["subtasks"][1]
+    assert (build["min_chunk_min"], build["max_chunk_min"]) == (45, 45)  # the shortest capped at the new longest
 
 
 def test_an_edit_lists_only_the_projects_own_subtasks(client: TestClient) -> None:
