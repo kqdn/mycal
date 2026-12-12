@@ -681,6 +681,30 @@ def test_add_an_every_day_item_mid_week(db: store.Connection, client: TestClient
     assert (item.preset_params["every_day"], item.preset_params["session_min"]) == (True, 30)
 
 
+def test_a_missed_session_of_an_every_day_habit_loses_its_number(
+    db: store.Connection, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Piano Wed to Fri, checkable. Before Wednesday's session ends: 1, 2 and 3 of 3. Missed: it has no
+    # number and the other two become 1 and 2 of 2.
+    get(client)
+    monkeypatch.setattr(api, "now", lambda: pacific(18, 12, month=11))
+    week = add(
+        client, title="Piano", preset="every_day", weekdays=[2, 3, 4], start_time="18:00", end_time="20:00",
+        session_min=30, checkable=True,
+    )
+    piano = sorted(blocks_titled(week, "Piano"), key=lambda b: b["start"])
+    assert [(b["session"], b["sessions"]) for b in piano] == [(1, 3), (2, 3), (3, 3)]
+
+    wednesday = piano[0]
+    monkeypatch.setattr(api, "now", lambda: datetime.fromisoformat(wednesday["end"]) + timedelta(minutes=5))
+    response = client.post(f"/api/blocks/{wednesday['id']}/check-in?week={WEEK}", json={"answer": "no"})
+    assert response.status_code == 200, response.text
+
+    after = {b["id"]: (b["status"], b["session"], b["sessions"]) for b in blocks_titled(get(client), "Piano")}
+    assert after[wednesday["id"]] == ("missed", 0, 2)
+    assert sorted(v for k, v in after.items() if k != wednesday["id"]) == [("planned", 1, 2), ("planned", 2, 2)]
+
+
 def test_an_every_day_session_off_the_grid_is_stored_as_typed_and_planned_rounded_up(
     db: store.Connection, client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
