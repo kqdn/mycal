@@ -146,17 +146,24 @@ export function projectPercent(project: Pick<ProjectOut, 'done_min' | 'total_min
 }
 
 /**
- * A subtask's line under its title: "Done", "Thu 2:00pm · locked by you", "1h won't fit before Fri 5pm",
- * "Waits for its turn" (nothing placed yet), and "Due Wed, Nov 18, 12:00pm" in front when it has its own deadline.
+ * A subtask's line under its title: "Done", "Check in: Thu 2:00pm" (a session ended without an answer),
+ * "1h won't fit before Fri 5pm", "Thu 2:00pm · placed by you", "Not placed yet", and
+ * "Due Wed, Nov 18, 12:00pm" in front when it has its own deadline.
  */
 export function subtaskLine(subtask: SubtaskOut, timezone: string): { text: string; attention: boolean } {
   const own = subtask.own_deadline && !subtask.done ? `${dueLine(subtask, timezone)} · ` : ''
   if (subtask.done) return { text: 'Done', attention: false }
+  if (subtask.check_in_start) return { text: own + 'Check in: ' + sessionTime(subtask.check_in_start, timezone), attention: false }
   if (subtask.left_over) return { text: own + subtask.left_over, attention: true }
   if (subtask.next_start) {
-    const start = toLocal(subtask.next_start, timezone)
-    const when = `${weekdayShort(start.date)} ${time12(start.minutes)}`
+    const when = sessionTime(subtask.next_start, timezone)
     return { text: own + when + (subtask.locked ? ' · placed by you' : ''), attention: false }
   }
   return { text: own + 'Not placed yet', attention: false }
+}
+
+/** "Thu 2:00pm" */
+function sessionTime(start: string, timezone: string): string {
+  const local = toLocal(start, timezone)
+  return `${weekdayShort(local.date)} ${time12(local.minutes)}`
 }

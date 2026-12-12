@@ -1888,6 +1888,7 @@ class SubtaskOut(BaseModel):
     next_end: datetime | None = None
     locked: bool = False  # that session was placed by hand
     left_over: str | None = None  # "1h won't fit before Fri 5pm" when some of its work has no session
+    check_in_start: datetime | None = None  # its earliest ended session still waiting for a check-in
 
 
 class ProjectOut(BaseModel):
@@ -2232,6 +2233,7 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
                 next_end=nxt.end if nxt else None,
                 locked=bool(nxt and nxt.locked),
                 left_over=left_over_message(missing[0], missing[1], settings.timezone) if missing else None,
+                check_in_start=progress.check_in_block.start if progress.check_in_block else None,
             )
         )
     due = project.deadline.astimezone(ZoneInfo(settings.timezone))

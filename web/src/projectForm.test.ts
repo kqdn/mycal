@@ -31,6 +31,7 @@ function subtask(changes: Partial<SubtaskOut>): SubtaskOut {
     next_end: null,
     locked: false,
     left_over: null,
+    check_in_start: null,
     ...changes,
   }
 }
@@ -139,6 +140,14 @@ describe('the Projects page', () => {
     })
     expect(subtaskLine(subtask({ own_deadline: true, deadline: '2026-11-18T20:00:00Z' }), LA).text).toBe(
       'Due Wed, Nov 18, 12:00pm · Not placed yet',
+    )
+  })
+
+  it('names a session waiting for a check-in before anything else left to do', () => {
+    const waiting = { check_in_start: '2026-11-19T22:00:00Z', next_start: '2026-11-20T17:00:00Z' }
+    expect(subtaskLine(subtask(waiting), LA)).toEqual({ text: 'Check in: Thu 2:00pm', attention: false })
+    expect(subtaskLine(subtask({ ...waiting, own_deadline: true, deadline: '2026-11-20T20:00:00Z' }), LA).text).toBe(
+      'Due Fri, Nov 20, 12:00pm · Check in: Thu 2:00pm',
     )
   })
 })

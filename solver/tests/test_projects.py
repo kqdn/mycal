@@ -112,6 +112,22 @@ def test_a_project_reports_its_progress(client: TestClient, clock: Clock) -> Non
     assert project["subtasks"][0]["done"] and not project["subtasks"][1]["done"]
 
 
+def test_a_subtask_names_its_session_waiting_for_a_check_in(client: TestClient, clock: Clock) -> None:
+    week = added(client, lab())
+    first = blocks_of(week, "Design")[0]
+    assert the_project(client)["subtasks"][0]["check_in_start"] is None
+
+    # Ended and not answered yet (the 4 hours before it counts as unanswered haven't passed).
+    clock.moment = when(first["end"])
+    design = the_project(client)["subtasks"][0]
+    assert when(design["check_in_start"]) == when(first["start"])
+    assert not design["done"] and design["left_over"] is None
+
+    response = client.post(f"/api/blocks/{first['id']}/check-in?week={WEEK}", json={"answer": "yes"})
+    assert response.status_code == 200, response.text
+    assert the_project(client)["subtasks"][0]["check_in_start"] is None
+
+
 def test_a_project_that_does_not_fit_is_refused_or_proposed(client: TestClient) -> None:
     huge = lab(subtasks=[{"title": "Everything", "estimate_min": 60 * 60}])
 

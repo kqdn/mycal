@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
-from mycal import store
+from mycal import checkins, store
 from mycal.store import Connection
 from mycal.model import Block, BlockStatus, FlexPreset, Item, OnMiss
 
@@ -97,6 +97,7 @@ class SubtaskProgress:
     done_min: int  # minutes done (done and partly done sessions)
     done: bool  # all its work is done
     next_block: Block | None  # its next session that hasn't ended
+    check_in_block: Block | None  # its earliest session waiting for a check-in (or an Ask choice)
 
 
 def subtask_progress(subtask: Item, estimate_min: int, blocks: list[Block], moment: datetime) -> SubtaskProgress:
@@ -104,4 +105,13 @@ def subtask_progress(subtask: Item, estimate_min: int, blocks: list[Block], mome
     mine = [b for b in blocks if b.item_id == subtask.id]
     done_min = sum(b.actual_min or 0 for b in mine if b.status in (BlockStatus.DONE, BlockStatus.PARTIAL))
     upcoming = sorted((b for b in mine if b.status is BlockStatus.PLANNED and b.end > moment), key=lambda b: b.start)
-    return SubtaskProgress(done_min, estimate_min > 0 and done_min >= estimate_min, upcoming[0] if upcoming else None)
+    waiting = sorted(
+        (b for b in mine if checkins.awaits_check_in(b, subtask, moment) or checkins.awaits_choice(b)),
+        key=lambda b: (b.end, str(b.id)),
+    )
+    return SubtaskProgress(
+        done_min,
+        estimate_min > 0 and done_min >= estimate_min,
+        upcoming[0] if upcoming else None,
+        waiting[0] if waiting else None,
+    )

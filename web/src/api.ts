@@ -506,6 +506,7 @@ export interface SubtaskOut {
   next_end: string | null
   locked: boolean // that session was placed by hand
   left_over: string | null // "1h won't fit before Fri 5pm"
+  check_in_start: string | null // its earliest ended session still waiting for a check-in
 }
 
 /** GET /api/projects: a project with its subtasks in order and its progress. */
