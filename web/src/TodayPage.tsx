@@ -5,8 +5,8 @@ import { CheckInDialog } from './CheckInDialog'
 import { canCheckIn, targetFromBlock, type CheckInTarget } from './checkIn'
 import { PlacedByYou } from './icons'
 import { SettingsButton } from './SettingsButton'
-import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, todayIn, type RowState } from './today'
-import { mondayOf, time12, today, toLocal, type DateString } from './time'
+import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, sessionsAhead, todayIn, type RowState } from './today'
+import { addDays, mondayOf, time12, today, toLocal, weekdayShort, type DateString } from './time'
 
 type Loaded = { for: DateString } & ({ status: 'ready'; week: Week } | { status: 'error'; message: string })
 
@@ -38,6 +38,20 @@ export function TodayPage({
   const [marking, setMarking] = useState<Set<string>>(new Set())
   const [problem, setProblem] = useState<{ title: string; body: string } | null>(null)
   const [checkingIn, setCheckingIn] = useState<CheckInTarget | null>(null)
+  // Next week too, for Coming up (Part B); bumping `ahead` loads it again after a check-off.
+  const nextStart = addDays(weekStart, 7)
+  const [nextWeek, setNextWeek] = useState<Week | null>(null)
+  const [ahead, setAhead] = useState(0)
+
+  useEffect(() => {
+    let current = true
+    loadWeek(nextStart)
+      .then((week) => current && setNextWeek(week))
+      .catch(() => current && setNextWeek(null)) // Coming up just shows this week's
+    return () => {
+      current = false
+    }
+  }, [nextStart, reload, active, ahead])
 
   // The clock moves on, so a fixed event's circle opens once it starts.
   useEffect(() => {
@@ -65,9 +79,11 @@ export function TodayPage({
   const blocks = week ? blocksOn(week.blocks, date, week.timezone) : []
   const progress = dayProgress(blocks)
   const blocked = week?.proposal ? WAITING : null
+  const coming = week ? sessionsAhead([...week.blocks, ...(nextWeek?.blocks ?? [])], date, week.timezone) : []
 
   function saved(next: Week) {
     setLoaded({ for: weekStart, status: 'ready', week: next })
+    setAhead((n) => n + 1) // a check-off can change next week too
     onSaved()
   }
 
@@ -179,6 +195,26 @@ export function TodayPage({
                 </ol>
               )}
             </section>
+
+            {coming.length > 0 && (
+              <section aria-labelledby="coming-label">
+                <h2 id="coming-label" className="section-label">
+                  Coming up
+                </h2>
+                <ol className="today-list">
+                  {coming.map((block) => (
+                    <AheadRow
+                      key={block.id}
+                      block={block}
+                      timezone={week.timezone}
+                      busy={marking.has(block.id)}
+                      blocked={blocked}
+                      onDone={() => markDone(block)}
+                    />
+                  ))}
+                </ol>
+              </section>
+            )}
           </>
         )}
       </div>
@@ -274,6 +310,48 @@ function TodayRow({
             {state === 'missed' ? <span className="check-missed" aria-hidden="true" /> : <Check />}
           </button>
         ) : null}
+      </div>
+    </li>
+  )
+}
+
+/** A session on a later day that can be checked off now (Part B): its day and start, then as on Today. */
+function AheadRow({
+  block,
+  timezone,
+  busy,
+  blocked,
+  onDone,
+}: {
+  block: Block
+  timezone: string
+  busy: boolean
+  blocked: string | null
+  onDone: () => void
+}) {
+  const start = toLocal(block.start, timezone)
+  return (
+    <li className="today-row">
+      <div className="today-time">
+        <span className="today-start">{weekdayShort(start.date)}</span>
+        <span className="today-end">{time12(start.minutes)}</span>
+      </div>
+      <div className="today-block placed">
+        <div className="row-text">
+          <span className="today-title">{block.title}</span>
+          <span className="today-sub">{rowSub(block)}</span>
+        </div>
+        {block.locked && <PlacedByYou />}
+        <button
+          type="button"
+          className="check-circle"
+          aria-label={`Mark ${block.title} done`}
+          title={blocked ?? 'Done already: mark it done now'}
+          disabled={busy || blocked !== null}
+          onClick={onDone}
+        >
+          <span className="check-ring" aria-hidden="true" />
+        </button>
       </div>
     </li>
   )

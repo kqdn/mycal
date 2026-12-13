@@ -2057,6 +2057,14 @@ kbd {
   border-radius: 4px;
 }
 
+/* A project's bar: one gradient across the whole track, from attention (none done) to accent (all done).
+   The fill shows only the part up to how far along it is, so its right end is the color for that much:
+   orange near the start, green once it's nearly done. `--percent` (1 to 100) sizes the gradient to the track. */
+.progress-fill.graded {
+  background: linear-gradient(to right, var(--attention-strong), var(--accent));
+  background-size: calc(10000% / var(--percent, 100)) 100%;
+}
+
 .today-list {
   display: flex;
   flex-direction: column;
@@ -2362,6 +2370,101 @@ button.project-card:hover {
 .row-cover:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/* Part B: a subtask's circle marks it done as a whole, so it sits above the row's check-in cover. */
+.subtask-circle {
+  position: relative;
+  z-index: 1;
+  margin-left: -10px; /* the 44px tap area, with the ring where the plain ring was */
+  margin-right: -10px;
+}
+
+.subtask-log {
+  position: relative;
+  z-index: 1;
+  min-height: var(--tap);
+  font-size: 13px;
+}
+
+.log-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 4px;
+  padding-bottom: 12px;
+  background: var(--surface-sunken);
+}
+
+.log-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.log-label {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.log-input {
+  width: 8em;
+}
+
+/* The check-off bar (Part B): Undo for a few seconds, and the freed-time question until answered. A card
+   at the bottom center; on a phone it sits in the dock above the tab bar. */
+.check-off-bar {
+  display: grid;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  z-index: 30;
+  width: min(440px, calc(100vw - 32px));
+  transform: translateX(-50%);
+}
+
+.phone-dock .check-off-bar {
+  position: static;
+  width: auto;
+  margin: 0 8px 8px;
+  transform: none;
+}
+
+.check-off-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check-off-text {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.check-off-row .text-button {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.check-off-question {
+  display: grid;
+  gap: 8px;
+  padding-right: 8px;
+  padding-bottom: 4px;
+}
+
+.check-off-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* A session placed by hand (Today, a project's subtasks): a muted lock before the circle or the hours. */

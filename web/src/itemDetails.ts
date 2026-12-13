@@ -33,17 +33,19 @@ export function sessionNumber(block: Pick<Block, 'session' | 'sessions'>): strin
  * "Placed by the solver · Session 2 of 4 · 2h in all". The session part shows
  * when there is more than one session. "2h of 4h placed" replaces "2h in all"
  * when work is still waiting, and shows even for a single session, since it
- * says the item isn't all planned. "Already started" when the block began
- * before `now` (a UTC ISO time).
+ * says the item isn't all planned. "Already started" when a planned block began
+ * before `now` (a UTC ISO time). A session checked off early (Part B) reads
+ * "Done early" in place of who placed it: it sits where the work likely happened.
  */
 export function kindLine(block: Block, now: string): string {
-  const parts = [block.fixed ? 'Fixed' : block.locked ? 'Placed by you' : 'Placed by the solver']
+  const placedBy = block.fixed ? 'Fixed' : block.locked ? 'Placed by you' : 'Placed by the solver'
+  const parts = [block.early ? 'Done early' : placedBy]
   const waiting = block.estimate_min !== null && block.placed_min < block.estimate_min
   const numbered = sessionNumber(block)
   if (numbered) parts.push(`Session ${numbered}`)
   if (waiting) parts.push(`${estimateLabel(block.placed_min)} of ${estimateLabel(block.estimate_min!)} placed`)
   else if (block.sessions > 1) parts.push(`${estimateLabel(block.placed_min)} in all`)
-  if (Date.parse(block.start) <= Date.parse(now)) parts.push('Already started')
+  if (block.status === 'planned' && Date.parse(block.start) <= Date.parse(now)) parts.push('Already started')
   return parts.join(' · ')
 }
 

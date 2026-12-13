@@ -1,5 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { acceptProposal, addItem, clearWeekCache, deleteItem, loadWeek, peekWeek, WeekError, type Week } from './api'
+import {
+  acceptProposal,
+  addItem,
+  clearWeekCache,
+  completeSubtask,
+  deleteItem,
+  loadWeek,
+  onCheckOff,
+  peekWeek,
+  undoLast,
+  WeekError,
+  type CheckOff,
+  type Week,
+} from './api'
 import { weekAfterDelete } from './itemDetails'
 
 const WEEK: Week = {
@@ -169,5 +182,33 @@ describe('deleteItem', () => {
     expect(shown.week_start).toBe('2026-11-23')
     expect(peekWeek('2026-11-23')).toBeUndefined() // B reloads next time it's needed
     expect(peekWeek('2026-11-16')).toEqual(WEEK) // A's fresh copy is kept
+  })
+})
+
+describe('check-offs', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    clearWeekCache()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('tells listeners about a check-off, whichever page sent it, and not about other changes', async () => {
+    const heard: CheckOff[] = []
+    const stop = onCheckOff((done) => heard.push(done))
+    const freed = { spans: [{ start: '2026-11-21T22:00:00Z', end: '2026-11-21T23:00:00Z' }], minutes: 60, pull: null }
+    fetchMock.mockResolvedValueOnce(respond(200, { ...WEEK, undo: 'Marked Design done', freed }))
+    fetchMock.mockResolvedValueOnce(respond(200, WEEK))
+
+    await completeSubtask('s1', '2026-11-16')
+    await undoLast('2026-11-16')
+    stop()
+
+    expect(heard).toEqual([{ undo: 'Marked Design done', freed, timezone: 'America/Los_Angeles' }])
   })
 })

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Block, RepeatOut } from './api'
 import { canCheckIn, canDeleteSession, canExtend, checkInLine, extendLabel } from './checkIn'
+import { canCheckOffEarly, canUncheck } from './checkOff'
 import {
   confirmLine,
   dueLine,
@@ -48,6 +49,8 @@ interface Props {
   onCheckIn: (block: Block) => void
   onUnlock: (block: Block) => void
   onExtend: (block: Block) => void
+  onMarkDone: (block: Block) => void // a session ahead checked off early (Part B)
+  onUncheck: (block: Block) => void // a session marked done, taken back
   onClose: () => void
 }
 
@@ -60,7 +63,7 @@ interface Props {
  */
 export function ItemPopover({
   target, timezone, slotMin, repeat, deleting, waiting, error, opening, openError, onEdit, onDelete, onCheckIn, onUnlock,
-  onExtend, onClose,
+  onExtend, onMarkDone, onUncheck, onClose,
 }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -111,6 +114,9 @@ export function ItemPopover({
   const deleted = target.kind === 'block' && target.block.deleted
   const checkInText = target.kind === 'block' ? checkInLine(target.block, openedAt) : ''
   const checkIn = target.kind === 'block' && !deleted && canCheckIn(target.block, openedAt) ? target.block : null
+  // Part B: a session ahead that can be checked off now, and a session marked done that can be taken back.
+  const early = target.kind === 'block' && !deleted && canCheckOffEarly(target.block, openedAt) ? target.block : null
+  const uncheck = target.kind === 'block' && canUncheck(target.block) ? target.block : null
   // A session that's running long (started, no answer yet) can get one more slot.
   const extend = target.kind === 'block' && canExtend(target.block, openedAt) ? target.block : null
   // One session of work with others, with no answer yet, can be deleted on its own ("This session").
@@ -187,6 +193,16 @@ export function ItemPopover({
             {checkIn && (
               <button type="button" className="secondary-button popover-wide" disabled={opening || waiting} onClick={() => onCheckIn(checkIn)}>
                 {checkIn.status === 'planned' ? 'Check in' : 'Change answer'}
+              </button>
+            )}
+            {early && (
+              <button type="button" className="secondary-button popover-wide" disabled={opening || waiting} onClick={() => onMarkDone(early)}>
+                Mark done
+              </button>
+            )}
+            {uncheck && (
+              <button type="button" className="secondary-button popover-wide" disabled={opening || waiting} onClick={() => onUncheck(uncheck)}>
+                Uncheck
               </button>
             )}
             {extend && (

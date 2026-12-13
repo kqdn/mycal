@@ -39,6 +39,18 @@ export interface Block {
   deleted: boolean // a kept session of a deleted item, shown as a record only
   // "This session" can delete it alone (flexible work with other sessions); canDeleteSession also checks it has no answer yet
   deletes_alone: boolean
+  // Completion (Part B): checked off before its planned start, its item marked done as a whole, and
+  // whether it can be checked off now though it hasn't started (any session ahead of a subtask).
+  early?: boolean
+  item_done?: boolean
+  finishable?: boolean
+}
+
+/** Time a check-off freed (Part B): "Freed 1h Sat 2pm. Pull something earlier?" Nothing re-plans on its own. */
+export interface Freed {
+  spans: { start: string; end: string }[] // from now on, merged, in order
+  minutes: number
+  pull: { id: string; title: string; estimate_min: number | null } | null // the project's next subtask to offer
 }
 
 export type BlockStatus = 'planned' | 'done' | 'partial' | 'missed' | 'unanswered'
@@ -66,6 +78,7 @@ export interface CheckInRequest {
   accept_shortfall?: boolean
   catch_up?: ItemRequest // the catch-up item as changed in the item dialog
   propose?: boolean // hold it as a proposal to accept or discard (Milestone 8)
+  finish?: boolean // "Finished the whole subtask": with Yes, the subtask is done and its sessions ahead go
 }
 
 /**
@@ -141,6 +154,9 @@ export interface Week {
   shortfalls: Shortfall[] // not yet accepted
   proposal?: Proposal | null // set while a proposed change waits for Accept or Discard
   notice?: string | null // said once, like "the proposed change was dropped"
+  // Right after a check-off (Part B): the time it freed, and the Undo toast's text ("Marked Write tests done").
+  freed?: Freed | null
+  undo?: string | null
 }
 
 /** GET /api/series/{id}: a stored series in the dialog's terms. Times are "HH:MM:SS". */
@@ -417,7 +433,28 @@ async function sendForWeek(url: string, method: 'POST' | 'PUT' | 'DELETE', body?
   if (!response.ok) throw await failure(response)
   const returned: Week = await response.json()
   rememberOnly(returned)
+  if (returned.undo || returned.freed) {
+    const done: CheckOff = { undo: returned.undo ?? null, freed: returned.freed ?? null, timezone: returned.timezone }
+    for (const listener of checkOffListeners) listener(done)
+  }
   return returned
+}
+
+/** A check-off that just saved (Part B), for the Undo toast and the freed-time question, whichever page made it. */
+export interface CheckOff {
+  undo: string | null
+  freed: Freed | null
+  timezone: string
+}
+
+const checkOffListeners = new Set<(checkOff: CheckOff) => void>()
+
+/** Hear about every check-off a request saves. Returns the unsubscribe. */
+export function onCheckOff(listener: (checkOff: CheckOff) => void): () => void {
+  checkOffListeners.add(listener)
+  return () => {
+    checkOffListeners.delete(listener)
+  }
 }
 
 // Series (repeating items). Adding or changing one re-plans every week from
@@ -483,6 +520,38 @@ export async function previewCheckIn(blockId: string, request: CheckInRequest): 
   return response.json()
 }
 
+// Completion (Part B). A check-off saves at once with no re-plan, and comes back with `undo` and `freed`.
+
+/** POST /api/blocks/{id}/uncheck: take back a session's Yes. Work that needs a place comes back as a new plan. */
+export async function uncheckBlock(blockId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/blocks/${blockId}/uncheck?week=${week}`, 'POST')
+}
+
+/** POST /api/items/{id}/complete: the Projects checkbox, a subtask done as a whole; its sessions ahead go. */
+export async function completeSubtask(itemId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/items/${itemId}/complete?week=${week}`, 'POST')
+}
+
+/** DELETE /api/items/{id}/complete: uncheck a subtask; its work left comes back as a new plan. */
+export async function uncompleteSubtask(itemId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/items/${itemId}/complete?week=${week}`, 'DELETE')
+}
+
+/** POST /api/items/{id}/log: time worked outside its sessions; the sessions ahead shrink to match. */
+export async function logTime(itemId: string, minutes: number, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/items/${itemId}/log?week=${week}`, 'POST', { minutes })
+}
+
+/** POST /api/freed/pull: move the item's next session after the freed time into it (a new plan if others move). */
+export async function pullIn(span: { start: string; end: string }, itemId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/freed/pull?week=${week}`, 'POST', { ...span, item_id: itemId, propose: true })
+}
+
+/** POST /api/undo: put back what the last check-off changed. A 409 says it's too late or changed since. */
+export async function undoLast(week: DateString): Promise<Week> {
+  return sendForWeek(`/api/undo?week=${week}`, 'POST')
+}
+
 /** Save the waiting proposal. A 404 means none waits any more (say, a check-in dropped it). */
 /** Accept the new plan as shown (`version`). WeekError 'updated' if it moved on since: show it again first. */
 export async function acceptProposal(week: DateString, version: number): Promise<Week> {
@@ -523,6 +592,9 @@ export interface SubtaskOut {
   // answer late), and that session's local Monday; null when there's nothing to answer.
   check_in_block_id: string | null
   check_in_week: DateString | null
+  completed_at?: string | null // marked done as a whole (Part B), for "Done Thu, Dec 10"
+  logged_min?: number // time from Log time, part of done_min
+  skipped_min?: number // missed time answered with Skip, never placed again (0 once done)
 }
 
 /** GET /api/projects: a project with its subtasks in order and its progress. */

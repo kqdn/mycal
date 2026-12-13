@@ -94,6 +94,12 @@ describe('kindLine', () => {
     expect(kindLine(block({ placed_min: 60, estimate_min: 55 * 60 }), BEFORE)).toBe('Placed by the solver · 1h of 55h placed')
   })
 
+  it('says a session checked off early was done early, not placed or started', () => {
+    const early = block({ early: true, status: 'done', start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z' })
+    expect(kindLine(early, '2026-11-16T12:00:00Z')).toBe('Done early')
+    expect(kindLine({ ...early, early: false }, '2026-11-16T12:00:00Z')).toBe('Placed by the solver')
+  })
+
   it('marks a block that already started', () => {
     expect(kindLine(block({}), '2026-11-17T22:10:00Z')).toBe('Placed by the solver · Already started')
   })

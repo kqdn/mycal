@@ -227,7 +227,10 @@ export function statusReason(project: ProjectOut, status: ProjectStatus, timezon
     const due = toLocal(project.deadline, timezone)
     return `It was due ${dayName(due.date)} and isn't done.`
   }
-  return status === 'atRisk' ? "Some of its work doesn't fit before it's due." : ''
+  if (status !== 'atRisk') return ''
+  return project.subtasks.some((s) => s.left_over)
+    ? "Some of its work doesn't fit before it's due."
+    : "Some of its work isn't placed: a session was skipped."
 }
 
 /** The bar's label, "1 of 4 subtasks done", and its minutes, "1h of 6h". */
@@ -251,18 +254,31 @@ export function projectPercent(project: Pick<ProjectOut, 'done_min' | 'total_min
  * (in the attention color) once that has passed (`now`, UTC ISO) and it isn't done.
  */
 export function subtaskLine(subtask: SubtaskOut, timezone: string, now: string): { text: string; attention: boolean } {
-  if (subtask.done) return { text: 'Done', attention: false }
+  if (subtask.done) {
+    // "Done Thu, Dec 10" when marked done as a whole (Part B)
+    const on = subtask.completed_at ? ` ${dayName(toLocal(subtask.completed_at, timezone).date)}` : ''
+    return { text: `Done${on}`, attention: false }
+  }
+  const logged = subtask.logged_min ? ` · Logged ${estimateLabel(subtask.logged_min)}` : ''
+  const withLogged = (line: { text: string; attention: boolean }) => ({ ...line, text: line.text + logged })
+  return withLogged(openLine(subtask, timezone, now))
+}
+
+function openLine(subtask: SubtaskOut, timezone: string, now: string): { text: string; attention: boolean } {
   const overdue = subtask.own_deadline && Date.parse(subtask.deadline) <= Date.parse(now)
   const due = dueLine(subtask, timezone) // "Due Wed, Nov 18, 12:00pm"
   const own = overdue ? `Was d${due.slice(1)} · ` : subtask.own_deadline ? `${due} · ` : ''
   const line = (text: string, attention: boolean) => ({ text: own + text, attention: attention || overdue })
   if (subtask.check_in_start) return line('Check in: ' + sessionTime(subtask.check_in_start, timezone), false)
   if (subtask.left_over) return line(subtask.left_over, true)
+  // Skipped time is never placed again on its own: say so, before (or after) any session still ahead.
+  const skipped = subtask.skipped_min ? `${estimateLabel(subtask.skipped_min)} not placed yet` : ''
   if (subtask.next_start) {
     const when = sessionTime(subtask.next_start, timezone)
-    return line(when + (subtask.locked ? ' · placed by you' : ''), false)
+    const next = when + (subtask.locked ? ' · placed by you' : '')
+    return skipped ? line(`${next} · ${skipped}`, true) : line(next, false)
   }
-  return line('Not placed yet', false)
+  return skipped ? line(skipped, true) : line('Not placed yet', false)
 }
 
 /** "Thu 2:00pm" */

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   acceptProposal,
+  answerCheckIn,
   clearWeekCache,
   deleteBlock,
   deleteItem,
@@ -12,15 +13,21 @@ import {
   loadWeek,
   extendBlock,
   moveBlock,
+  onCheckOff,
   peekWeek,
+  pullIn,
   splitSeries,
+  uncheckBlock,
+  undoLast,
   unlockBlock,
   updateItem,
   WeekError,
   type Block,
   type CheckIn,
+  type CheckOff,
   type Week,
 } from './api'
+import { CheckOffBar } from './CheckOffBar'
 import type { Account } from './AccountSection'
 import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
@@ -47,7 +54,7 @@ import { weekAfterDelete } from './itemDetails'
 import { formAt, formFrom, toRequest, type ItemForm } from './itemForm'
 import { ItemPopover, type DeleteScope, type PopoverTarget, type Scope } from './ItemPopover'
 import { NewItemDialog } from './NewItemDialog'
-import { changedBlocks, otherSpot, proposalChanges, shownWeek } from './proposal'
+import { changedBlocks, otherSpot, proposalChanges, shownWeek, weekWithChanges } from './proposal'
 import { ProposalBar } from './ProposalBar'
 import { ChangesCard, CompareControls } from './ProposalBanner'
 import { MoveChoice } from './MoveChoice'
@@ -101,6 +108,10 @@ export default function App({ account }: { account: Account }) {
     () => readCheckInLink(window.location.search) ?? takeRememberedCheckInLink(),
   )
   const [weekStart, setWeekStart] = useState(() => (link ? mondayOf(link.week) : weekFromUrl()))
+  // The week just set, for the address: a handler that jumps weeks and then switches page (a new plan
+  // from Projects opens on Week) would otherwise write the week from before the jump.
+  const latestWeek = useRef(weekStart)
+  latestWeek.current = weekStart
   const [view, setView] = useState<View>(() => (link ? 'week' : viewFromUrl()))
   const [info, setInfo] = useState<Problem | null>(null) // a neutral note, like "Already checked in"
   // The page Settings was opened from: its back link names it and the bottom bar lights it (Week when
@@ -177,6 +188,22 @@ export default function App({ account }: { account: Account }) {
     openItem.current = open?.itemId ?? null
   }, [open])
   const closePopover = useCallback(() => setOpen(null), [])
+  // The last check-off (Part B), from any page: its Undo toast and freed-time question. `key` starts a new bar each time.
+  const [checkOff, setCheckOff] = useState<(CheckOff & { key: number }) | null>(null)
+  const [checkOffBusy, setCheckOffBusy] = useState<'undo' | 'pull' | null>(null)
+  const [checkOffError, setCheckOffError] = useState<string | null>(null)
+  useEffect(
+    () =>
+      onCheckOff((done) => {
+        setCheckOff((last) => ({ ...done, key: (last?.key ?? 0) + 1 }))
+        setCheckOffError(null)
+      }),
+    [],
+  )
+  const closeCheckOff = useCallback(() => {
+    setCheckOff(null)
+    setCheckOffError(null)
+  }, [])
   // A week already in memory renders right away, with no loading step.
   const inMemory = peekWeek(weekStart)
   const state: State = inMemory
@@ -464,9 +491,33 @@ export default function App({ account }: { account: Account }) {
   function showSaved(week: Week, from: Draft | null = null) {
     setResult({ for: weekStart, status: 'ready', week })
     setDraft(week.proposal ? from : null)
+    // A new plan that moves nothing in this week opens on the first week it does change.
+    const changed = weekWithChanges(week)
+    if (changed) goTo(changed)
+    // An older check-off's Undo can't run while a new plan waits (unchecking, say), so its bar goes.
+    if (week.proposal) setCheckOff(null)
     // Any change can add or settle check-ins; this week is already fresh, so don't reload it.
     lastPending.current = null
     refreshCheckIns()
+  }
+
+  /** The check-off bar's Undo or Pull in (Part B). Every page loads again, since either can change any of them. */
+  async function answerCheckOff(action: 'undo' | 'pull') {
+    const freed = checkOff?.freed
+    setCheckOffBusy(action)
+    setCheckOffError(null)
+    try {
+      const week =
+        action === 'undo' || !freed?.pull ? await undoLast(weekStart) : await pullIn(freed.spans[0], freed.pull.id, weekStart)
+      showSaved(week)
+      setReload((n) => n + 1)
+      setCheckOff(null)
+      if (week.proposal) show('week') // Pull in moved other sessions: accept or discard there
+    } catch (error) {
+      setCheckOffError(error instanceof WeekError ? error.message : "Can't reach the planner.")
+    } finally {
+      setCheckOffBusy(null)
+    }
   }
 
   /** Accept or Discard the new plan. True once nothing waits any more. */
@@ -525,8 +576,9 @@ export default function App({ account }: { account: Account }) {
   }
 
   function goTo(next: DateString) {
-    if (next === weekStart) return
-    setUrl(urlFor('week', next))
+    if (next === latestWeek.current) return
+    latestWeek.current = next
+    setUrl(urlFor(view, next))
     setWeekStart(next)
   }
 
@@ -608,7 +660,7 @@ export default function App({ account }: { account: Account }) {
     if (next === view) return
     if (next === 'settings' && isPagerView(view)) setSettingsFrom(view)
     setOpen(null)
-    setUrl(urlFor(next, weekStart))
+    setUrl(urlFor(next, latestWeek.current))
     setView(next)
   }
 
@@ -638,6 +690,18 @@ export default function App({ account }: { account: Account }) {
     </a>
   )
 
+  const checkOffBar = (done: CheckOff & { key: number }) => (
+    <CheckOffBar
+      key={done.key}
+      checkOff={done}
+      busy={checkOffBusy}
+      error={checkOffError}
+      onUndo={() => answerCheckOff('undo')}
+      onPull={() => answerCheckOff('pull')}
+      onClose={closeCheckOff}
+    />
+  )
+
   // The pages. On a phone, Today, Week and Projects sit side by side in the Pager's strip, all rendered;
   // otherwise only the one shown renders. On a phone Settings lies over the strip, which stays on the page it
   // was opened from, so swiping Settings away shows that page under it.
@@ -662,6 +726,8 @@ export default function App({ account }: { account: Account }) {
       onResumed={clearResume}
       onSettings={() => show('settings')}
       onCheckIn={(blockId, week) => openLink({ blockId, week })}
+      reload={reload}
+      onChecked={(week) => showSaved(week)}
     />
   )
   const todayPage = (
@@ -852,8 +918,10 @@ export default function App({ account }: { account: Account }) {
           )}
         </div>
       </nav>
-      {/* Phone layout: the new-plan bar (on Week, while a plan waits) and the tab bar, fixed to the bottom. */}
+      {checkOff && !phone && checkOffBar(checkOff)}
+      {/* Phone layout: the check-off bar, the new-plan bar (on Week, while a plan waits) and the tab bar, fixed to the bottom. */}
       <div className="phone-dock">
+        {checkOff && phone && checkOffBar(checkOff)}
         {view === 'week' && controls && (
           <ProposalBar
             changes={changes}
@@ -976,6 +1044,14 @@ export default function App({ account }: { account: Account }) {
           onUnlock={(block) => {
             setOpen(null)
             changeBlock(() => unlockBlock(block.id, weekStart), `Couldn't unlock ${block.title}`)
+          }}
+          onMarkDone={(block) => {
+            setOpen(null)
+            changeBlock(() => answerCheckIn(block.id, { answer: 'yes' }, weekStart), `Couldn't mark ${block.title} done`)
+          }}
+          onUncheck={(block) => {
+            setOpen(null)
+            changeBlock(() => uncheckBlock(block.id, weekStart), `Couldn't uncheck ${block.title}`)
           }}
           onClose={closePopover}
         />

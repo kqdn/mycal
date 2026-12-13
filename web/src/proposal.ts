@@ -152,6 +152,17 @@ export function changedBlocks(week: Week): Block[] {
   return [...week.blocks, ...week.proposal.blocks].filter((b) => ids.has(b.id))
 }
 
+/**
+ * Where to show a new plan that just came back for `week`: null to stay, or the first other week it
+ * changes when it changes nothing in this one (say, unchecking a session in another week), so the
+ * page doesn't open on "No blocks move in this week".
+ */
+export function weekWithChanges(week: Week): DateString | null {
+  if (!week.proposal || week.proposal.other_weeks.length === 0) return null
+  if (proposalChanges(week.blocks, week.proposal.blocks, week.timezone).length > 0) return null
+  return [...week.proposal.other_weeks].sort((a, b) => a.week_start.localeCompare(b.week_start))[0].week_start
+}
+
 /** The week as the grid draws it: the current plan, or the proposal's version of it. */
 export function shownWeek(week: Week, showProposal: boolean): Week {
   if (!showProposal || !week.proposal) return week

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Block, Proposal, Week } from './api'
 import {
   changeCount, changedBlocks, changesTitle, checkInProposes, otherSpot, otherWeekLine, otherWeekRows, overlapLines, proposalChanges,
-  shownWeek, stepChange,
+  shownWeek, stepChange, weekWithChanges,
 } from './proposal'
 
 const LA = 'America/Los_Angeles'
@@ -159,6 +159,22 @@ describe('changesTitle', () => {
     expect(changesTitle(0, PROPOSAL)).toBe('No blocks move')
     const elsewhere = { ...PROPOSAL, other_weeks: [{ week_start: '2026-11-23', changes: 1 }] }
     expect(changesTitle(0, elsewhere)).toBe('No blocks move in this week')
+  })
+})
+
+describe('weekWithChanges', () => {
+  const later = [{ week_start: '2026-11-30', changes: 2 }, { week_start: '2026-11-23', changes: 1 }]
+  const still = { blocks: [GYM], unscheduled: [], timezone: LA, proposal: { ...PROPOSAL, blocks: [GYM] } } as unknown as Week
+
+  it('opens the first other week when the new plan moves nothing in this one', () => {
+    expect(weekWithChanges({ ...still, proposal: { ...still.proposal!, other_weeks: later } })).toBe('2026-11-23')
+  })
+
+  it('stays when this week changes, nothing else does, or no plan waits', () => {
+    const moved = { ...still, proposal: { ...PROPOSAL, other_weeks: later } } as unknown as Week // Gym goes, Read comes
+    expect(weekWithChanges(moved)).toBeNull()
+    expect(weekWithChanges(still)).toBeNull()
+    expect(weekWithChanges({ ...still, proposal: null })).toBeNull()
   })
 })
 

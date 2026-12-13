@@ -197,7 +197,10 @@ describe('the Projects page', () => {
     expect(projectStatus(project({ at_risk: true }), after)).toBe('overdue')
     expect(projectStatus(project({ done_count: 2 }), after)).toBe('done')
     expect(statusReason(project({}), 'overdue', LA)).toBe("It was due Fri, Nov 20 and isn't done.")
-    expect(statusReason(project({}), 'atRisk', LA)).toBe("Some of its work doesn't fit before it's due.")
+    const tight = project({ subtasks: [subtask({ left_over: "1h won't fit before Fri 5pm" })] })
+    expect(statusReason(tight, 'atRisk', LA)).toBe("Some of its work doesn't fit before it's due.")
+    const skipped = project({ subtasks: [subtask({ skipped_min: 60 })] })
+    expect(statusReason(skipped, 'atRisk', LA)).toBe("Some of its work isn't placed: a session was skipped.")
     expect(statusReason(project({}), 'onTrack', LA)).toBe('')
   })
 
@@ -222,6 +225,23 @@ describe('the Projects page', () => {
       attention: true,
     })
     expect(subtaskLine({ ...late, done: true }, LA, '2026-11-19T17:00:00Z')).toEqual({ text: 'Done', attention: false })
+  })
+
+  it('says when a subtask was marked done, and the time logged on one still open', () => {
+    const marked = subtask({ done: true, completed_at: '2026-12-11T03:00:00Z' }) // Thu Dec 10, 7pm in LA
+    expect(subtaskLine(marked, LA, NOW)).toEqual({ text: 'Done Thu, Dec 10', attention: false })
+    const logged = subtask({ logged_min: 30, next_start: '2026-11-19T22:00:00Z' })
+    expect(subtaskLine(logged, LA, NOW).text).toBe('Thu 2:00pm · Logged 30m')
+    expect(subtaskLine({ ...marked, logged_min: 30 }, LA, NOW).text).toBe('Done Thu, Dec 10')
+  })
+
+  it('says how much skipped time is not placed, in the attention color', () => {
+    expect(subtaskLine(subtask({ skipped_min: 60 }), LA, NOW)).toEqual({ text: '1h not placed yet', attention: true })
+    expect(subtaskLine(subtask({ skipped_min: 30, next_start: '2026-11-19T22:00:00Z' }), LA, NOW)).toEqual({
+      text: 'Thu 2:00pm · 30m not placed yet',
+      attention: true,
+    })
+    expect(subtaskLine(subtask({ skipped_min: 0 }), LA, NOW)).toEqual({ text: 'Not placed yet', attention: false })
   })
 
   it('names a session waiting for a check-in before anything else left to do', () => {
