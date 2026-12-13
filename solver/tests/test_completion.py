@@ -74,7 +74,7 @@ def test_done_early_during_a_running_block_ends_where_it_began() -> None:
     assert moved.start == local(16, 3)
 
 
-def test_done_early_with_no_room_today_ends_at_the_running_block() -> None:
+def test_done_early_looks_back_past_midnight_for_room() -> None:
     work = subtask()
     gym = Item("Workout", FlexPreset.EXACT, preset_params={"start": local(16, 0, 30), "end": local(16, 2)})
     now = local(16, 1)  # only 30m of the day before the workout
@@ -82,6 +82,28 @@ def test_done_early_with_no_room_today_ends_at_the_running_block() -> None:
     moved = checkins.done_early(session(work, local(19, 14), 60), SETTINGS, now, [session(gym, local(16, 0, 30), 90)])
 
     assert (moved.start, moved.end) == (local(15, 23, 30), local(16, 0, 30))  # never on top of the workout
+
+
+def test_done_early_prefers_a_free_stretch_well_before_now_to_overlapping() -> None:
+    a, b = subtask("a"), subtask("b")
+    now = local(16, 4, 15)  # Monday 4:15am: a was checked off early into 2:45 to 3:45
+    around = [done(a, local(16, 2, 45), 60), done(a, local(16, 0, 45), 120)]  # 12:45 to 3:45 taken
+
+    moved = checkins.done_early(session(b, local(19, 14), 60), SETTINGS, now, around)
+
+    assert (moved.start, moved.end) == (local(15, 23, 45), local(16, 0, 45))  # the evening before, not on a
+
+
+def test_done_early_overlaps_only_when_the_last_day_has_no_room() -> None:
+    work = subtask()
+    other = Item("Read", FlexPreset.BEFORE_DEADLINE, estimate_min=60, deadline=local(20, 17))
+    now = local(16, 12)
+    # Busy from yesterday 11:30am on, with a session running now since 11:30am.
+    around = [done(other, local(15, 11, 30), 24 * 60), session(other, local(16, 11, 30), 90)]
+
+    moved = checkins.done_early(session(work, local(19, 14), 60), SETTINGS, now, around)
+
+    assert moved.end == local(16, 11, 30)  # ends where the block in progress began
 
 
 def test_logged_time_is_no_obstacle_for_an_early_session() -> None:

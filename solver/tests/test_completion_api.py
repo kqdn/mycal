@@ -1,6 +1,7 @@
 """Completion through the API (Part B): check-offs without re-planning, Undo, uncheck, Log time and Pull in."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -9,8 +10,9 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from mycal import FlexPreset, Item, SolverSettings, WorkFrame, api, planner, store
+from mycal import Block, FlexPreset, Item, SolverSettings, WorkFrame, api, planner, store
 from mycal.checkins import CHECK_IN_GRACE
+from mycal.model import BlockStatus, OnMiss
 
 pytestmark = pytest.mark.usefixtures("conn")
 
@@ -288,9 +290,22 @@ def test_unchecking_a_subtask_plans_its_work_again(client: TestClient) -> None:
 
     assert shown["proposal"]["summary"] == "Plan Build again"
     assert sum(minutes(b) for b in blocks_of({"blocks": shown["proposal"]["blocks"]}, "Build")) == 180
+    assert subtask_named(client, "Build")["done"]  # until accepted
     accepted = ok(client.post(f"/api/proposal/accept?week={WEEK}&version={shown['proposal']['version']}"))
     assert sum(minutes(b) for b in blocks_of(accepted, "Build")) == 180
     assert not subtask_named(client, "Build")["done"]
+
+
+def test_discarding_a_subtask_uncheck_leaves_it_done(client: TestClient) -> None:
+    set_up(client)
+    build = subtask_named(client, "Build")
+    ok(client.post(f"/api/items/{build['id']}/complete?week={WEEK}"))
+    ok(client.delete(f"/api/items/{build['id']}/complete?week={WEEK}"))
+
+    ok(client.post(f"/api/proposal/discard?week={WEEK}"))
+
+    [project] = ok(client.get("/api/projects"))
+    assert subtask_named(client, "Build")["completed_at"] is not None and not project["at_risk"]
 
 
 def test_subtasks_finish_in_any_order(client: TestClient) -> None:
@@ -332,14 +347,31 @@ def test_unchecking_after_the_window_counts_it_missed_and_plans_it_again(client:
 
     shown = ok(client.post(f"/api/blocks/{session['id']}/uncheck?week={WEEK}"))
 
-    [missed] = [b for b in shown["blocks"] if b["id"] == session["id"]]
+    # The uncheck is part of the new plan: the current plan still has the session done.
+    [current] = [b for b in shown["blocks"] if b["id"] == session["id"]]
+    [missed] = [b for b in shown["proposal"]["blocks"] if b["id"] == session["id"]]
+    assert current["status"] == "done"
     assert (missed["status"], missed["missed_action"]) == ("missed", "reschedule")
     assert shown["proposal"]["summary"] == "Plan Design again"
-    assert [b["title"] for b in shown["unscheduled"]] == ["Design"]  # until accepted
     proposed = [b for b in shown["proposal"]["blocks"] if b["title"] == "Design" and b["status"] == "planned"]
     assert sum(minutes(b) for b in proposed) == 120
+
+
+def test_discarding_an_uncheck_leaves_the_session_done(client: TestClient, clock: Clock) -> None:
+    before = set_up(client, in_order=False)
+    [session] = blocks_of(before, "Design")
+    clock.moment = when(session["end"])
+    ok(client.post(f"/api/blocks/{session['id']}/check-in?week={WEEK}", json={"answer": "yes"}))
+    clock.moment += CHECK_IN_GRACE
+    ok(client.post(f"/api/blocks/{session['id']}/uncheck?week={WEEK}"))
+
     discarded = ok(client.post(f"/api/proposal/discard?week={WEEK}"))
-    assert [b["title"] for b in discarded["unscheduled"]] == ["Design"]  # the uncheck stays; its work waits
+
+    [kept] = [b for b in discarded["blocks"] if b["id"] == session["id"]]
+    assert kept["status"] == "done"
+    assert discarded["unscheduled"] == []  # nothing left without a place, so nothing "won't fit"
+    [project] = ok(client.get("/api/projects"))
+    assert subtask_named(client, "Design")["done"] and not project["at_risk"]
 
 
 def test_unchecking_an_early_session_deletes_it_and_plans_its_work_again(client: TestClient, clock: Clock) -> None:
@@ -350,8 +382,8 @@ def test_unchecking_an_early_session_deletes_it_and_plans_its_work_again(client:
 
     shown = ok(client.post(f"/api/blocks/{last['id']}/uncheck?week={WEEK}"))
 
-    assert last["id"] not in {b["id"] for b in shown["blocks"]}
-    planned = shown["proposal"]["blocks"] if shown["proposal"] else shown["blocks"]
+    planned = shown["proposal"]["blocks"] if shown["proposal"] else shown["blocks"]  # the uncheck is in the new plan
+    assert last["id"] not in {b["id"] for b in planned}
     assert sum(minutes(b) for b in blocks_of({"blocks": planned}, "Build")) == 180
 
 
@@ -369,6 +401,36 @@ def test_log_time_shrinks_the_sessions_ahead(client: TestClient) -> None:
     assert shown["undo"].startswith("Logged ") and shown["freed"]["minutes"] == sum(minutes(b) for b in sessions) - 90
     line = subtask_named(client, "Build")
     assert (line["logged_min"], line["done_min"], line["done"]) == (90, 90, False)
+
+
+def test_the_project_bar_counts_each_subtask_up_to_its_estimate(client: TestClient) -> None:
+    set_up(client)
+    build = subtask_named(client, "Build")
+    design = subtask_named(client, "Design")
+    ok(client.post(f"/api/items/{build['id']}/log?week={WEEK}", json={"minutes": 240}))  # 1h more than its 3h
+    ok(client.post(f"/api/items/{design['id']}/complete?week={WEEK}"))  # done with nothing logged
+
+    [project] = ok(client.get("/api/projects"))
+
+    assert (project["done_min"], project["total_min"]) == (180 + 120, 360)  # write-up's hour is all that's left
+
+
+def test_skipped_time_is_not_placed_and_puts_the_project_at_risk(client: TestClient, clock: Clock) -> None:
+    before = set_up(client)
+    [session] = blocks_of(before, "Design")
+    clock.moment = when(session["end"]) + timedelta(hours=1)
+    conn = store.connect()
+    [design] = [b for b in store.list_blocks(conn) if str(b.id) == session["id"]]
+    store.put_blocks(conn, [replace(design, status=BlockStatus.MISSED, missed_action=OnMiss.SKIP, actual_min=30)])
+
+    [project] = ok(client.get("/api/projects"))
+    line = subtask_named(client, "Design")
+
+    assert (line["skipped_min"], line["done"]) == (minutes(session) - 30, False)
+    assert project["at_risk"]
+    ok(client.post(f"/api/items/{line['id']}/complete?week={WEEK}"))  # marked done: nothing left to place
+    [project] = ok(client.get("/api/projects"))
+    assert subtask_named(client, "Design")["skipped_min"] == 0 and not project["at_risk"]
 
 
 def test_logging_all_the_work_left_marks_it_done(client: TestClient) -> None:
@@ -394,6 +456,65 @@ def test_pull_in_moves_the_offered_session_into_the_freed_time(client: TestClien
     pulled = shown["proposal"]["blocks"] if shown["proposal"] else shown["blocks"]
     moved = [b for b in pulled if b["item_id"] == freed["pull"]["id"] and b["start"] == span["start"]]
     assert moved and moved[0]["locked"]
+
+
+def essay(client: TestClient, freed_min: int, draft_min: int, split: tuple[int, int] | None = None) -> dict:
+    """Outline (`freed_min`, one session Mon 9am) and Draft (`draft_min`, one locked session Thu 9am,
+    splittable between `split` if given). Marking Outline done frees Mon 9am for `freed_min`."""
+    draft: dict = {"title": "Draft", "estimate_min": draft_min}
+    if split:
+        draft |= {"min_chunk_min": split[0], "max_chunk_min": split[1]}
+    body = {
+        "title": "Essay", "deadline_date": "2026-11-20", "deadline_time": "17:00:00", "in_order": False,
+        "subtasks": [{"title": "Outline", "estimate_min": freed_min}, draft],
+    }
+    ok(client.post(f"/api/projects?week={WEEK}", json=body))
+    conn = store.connect()
+    outline, draft_line = subtask_named(client, "Outline"), subtask_named(client, "Draft")
+    ids = {UUID(outline["id"]), UUID(draft_line["id"])}
+    store.delete_blocks_by_id(conn, [b.id for b in store.list_blocks(conn) if b.item_id in ids])
+    store.put_blocks(conn, [
+        Block(UUID(outline["id"]), local(16, 9), local(16, 9) + timedelta(minutes=freed_min), locked=True),
+        Block(UUID(draft_line["id"]), local(19, 9), local(19, 9) + timedelta(minutes=draft_min), locked=True),
+    ])
+    return ok(client.post(f"/api/items/{outline['id']}/complete?week={WEEK}"))["freed"]
+
+
+def pull(client: TestClient, freed: dict) -> list[dict]:
+    """Press Move it there; the Draft sessions after, in start order (the new plan's, if one waits)."""
+    shown = ok(client.post(f"/api/freed/pull?week={WEEK}", json={**freed["spans"][0], "item_id": freed["pull"]["id"]}))
+    blocks = shown["proposal"]["blocks"] if shown["proposal"] else shown["blocks"]
+    return sorted((b for b in blocks if b["title"] == "Draft"), key=lambda b: b["start"])
+
+
+def test_a_shorter_session_moves_in_at_the_start_of_the_freed_time(client: TestClient) -> None:
+    freed = essay(client, freed_min=60, draft_min=30)
+    assert freed["pull"]["title"] == "Draft"
+
+    [moved] = pull(client, freed)
+
+    assert (when(moved["start"]), when(moved["end"])) == (local(16, 9), local(16, 9, 30))  # the rest stays free
+    assert moved["locked"]
+
+
+def test_a_longer_session_that_cant_be_split_is_not_offered(client: TestClient) -> None:
+    freed = essay(client, freed_min=30, draft_min=60)
+    assert freed["spans"] and freed["pull"] is None
+
+
+def test_a_longer_splittable_session_is_split_to_fill_the_freed_time(client: TestClient) -> None:
+    freed = essay(client, freed_min=60, draft_min=120, split=(30, 120))
+    assert freed["pull"]["title"] == "Draft"
+
+    first, rest = pull(client, freed)
+
+    assert (when(first["start"]), when(first["end"])) == (local(16, 9), local(16, 10))
+    assert minutes(rest) == 60 and when(rest["start"]) >= local(16, 10)
+
+
+def test_a_split_that_would_leave_a_piece_under_the_shortest_is_not_offered(client: TestClient) -> None:
+    freed = essay(client, freed_min=60, draft_min=90, split=(45, 90))  # 60 + 30, and 30 is under 45
+    assert freed["spans"] and freed["pull"] is None
 
 
 # Round trips

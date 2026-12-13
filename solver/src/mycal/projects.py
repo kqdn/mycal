@@ -19,7 +19,8 @@ from uuid import UUID
 
 from mycal import checkins, store
 from mycal.store import Connection
-from mycal.model import Block, BlockStatus, FlexPreset, Item, OnMiss
+from mycal.model import MISSABLE, Block, BlockStatus, FlexPreset, Item, OnMiss
+from mycal.problem import covered_min, session_min
 
 
 def project_item(title: str, deadline: datetime, in_order: bool) -> Item:
@@ -113,6 +114,18 @@ class SubtaskProgress:
     # The session its row opens the check-in for: check_in_block, else its latest session the 4-hour rule
     # counted as unanswered (answered late, as from a notification). None when there's nothing to answer.
     answerable_block: Block | None = None
+    # Minutes of missed sessions answered with Skip. The planner counts them as covered and never places
+    # them again, so while it isn't done the page says they aren't placed and the project is at risk.
+    skipped_min: int = 0
+
+
+def skipped_min(item_id: UUID, blocks: list[Block]) -> int:
+    """The missed part of the item's sessions that were skipped: their length beyond what was done."""
+    return sum(
+        covered_min(b) - session_min(b)
+        for b in blocks
+        if b.item_id == item_id and b.status in MISSABLE and b.missed_action is OnMiss.SKIP
+    )
 
 
 def subtask_progress(subtask: Item, estimate_min: int, blocks: list[Block], moment: datetime) -> SubtaskProgress:
@@ -135,6 +148,7 @@ def subtask_progress(subtask: Item, estimate_min: int, blocks: list[Block], mome
         upcoming[0] if upcoming else None,
         check_in,
         check_in or late,
+        0 if done else skipped_min(subtask.id, blocks),
     )
 
 

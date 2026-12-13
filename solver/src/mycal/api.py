@@ -1082,7 +1082,7 @@ def _save_check_off(
     store.save_undo(conn, off.summary, json.dumps(saved), store.data_version(conn), moment)
     log.info("%s", off.summary)
     out = _stored_view(conn, settings, week, moment)
-    return out.model_copy(update={"freed": _freed_out(conn, off, moment), "undo": off.summary})
+    return out.model_copy(update={"freed": _freed_out(conn, settings, off, moment), "undo": off.summary})
 
 
 def _stored_view(conn: Connection, settings: SolverSettings, week: date, moment: datetime) -> WeekOut:
@@ -1110,15 +1110,14 @@ def _in_old_times(conn: Connection, before: dict[str, dict[str, Any]], touched: 
     }
 
 
-def _freed_out(conn: Connection, off: _CheckOff, moment: datetime) -> FreedOut | None:
+def _freed_out(conn: Connection, settings: SolverSettings, off: _CheckOff, moment: datetime) -> FreedOut | None:
     """The time from now on that the check-off freed, and the project's next subtask to offer pulling in."""
     spans = projects.freed_intervals(off.freed, moment)
     if not spans:
         return None
     pull = None
     if off.item.parent_id is not None and (project := store.get_item(conn, off.item.parent_id)) is not None:
-        subtasks = projects.ordered(project, store.list_subtasks(conn, project.id))
-        found = projects.next_to_pull(subtasks, store.list_blocks(conn), spans[0][1])
+        found = _to_pull(conn, settings, project, spans[0], moment)
         if found is not None:
             pull = ItemRef(id=found.id, title=found.title, estimate_min=found.estimate_min)
     return FreedOut(
@@ -1126,6 +1125,28 @@ def _freed_out(conn: Connection, off: _CheckOff, moment: datetime) -> FreedOut |
         minutes=sum((end - start) // timedelta(minutes=1) for start, end in spans),
         pull=pull,
     )
+
+
+def _to_pull(
+    conn: Connection, settings: SolverSettings, project: Item, span: tuple[datetime, datetime], moment: datetime
+) -> Item | None:
+    """The subtask to offer for the freed `span`: the first in the project's order with a session after it
+    that Pull in can actually move there (see _pull_blocks). In an in-order project only the first one with
+    a session after it is tried: pulling a later subtask ahead of earlier work would break the order."""
+    subtasks = projects.ordered(project, store.list_subtasks(conn, project.id))
+    blocks = store.list_blocks(conn)
+    frames = store.list_work_frames(conn)
+    for subtask in subtasks:
+        if projects.next_to_pull([subtask], blocks, span[1]) is None:
+            continue
+        sized = _pull_blocks(conn, settings, subtask, blocks, frames, span[0], span[1], moment, check_way=False)
+        if not isinstance(sized, str):
+            # The one query-backed check, once: what's in the way is the same for every subtask that fits.
+            way = _pull_blocks(conn, settings, subtask, blocks, frames, span[0], span[1], moment)
+            return None if isinstance(way, str) else subtask
+        if projects.in_order(project):
+            return None
+    return None
 
 
 def _check_off_session(
@@ -1187,8 +1208,7 @@ def uncomplete_item(item_id: UUID, week: date) -> WeekOut:
         if item.completed_at is None:
             raise HTTPException(status_code=422, detail=NOT_DONE)
         span = _planned_span(conn, settings, item, moment)
-        store.set_completed(conn, item.id, None)
-        _plan_again(conn, settings, span, moment, f"Plan {item.title} again")
+        _plan_again(conn, settings, span, moment, f"Plan {item.title} again", lambda c: store.set_completed(c, item.id, None))
         return _view(conn, settings, week, moment)
 
 
@@ -1207,16 +1227,20 @@ def uncheck_block(block_id: UUID, week: date) -> WeekOut:
         except checkins.Refused as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         span = _planned_span(conn, settings, item, moment)
-        if resolution is None:
-            store.delete_blocks_by_id(conn, [block.id])
-        else:
-            checkins.apply(conn, [resolution])
-        if item.completed_at is not None:
-            store.set_completed(conn, item.id, None)
-            item = replace(item, completed_at=None)
+
+        def take_back(target: Connection) -> None:
+            if resolution is None:
+                store.delete_blocks_by_id(target, [block.id])
+            else:
+                checkins.apply(target, [resolution])
+            if item.completed_at is not None:
+                store.set_completed(target, item.id, None)
+
         waiting_again = resolution is not None and resolution.block.status is BlockStatus.PLANNED
-        if not waiting_again:  # an ended session waiting for its answer counts as done, so nothing moves
-            _plan_again(conn, settings, span, moment, f"Plan {item.title} again")
+        if waiting_again:  # an ended session waiting for its answer counts as done, so nothing moves
+            take_back(conn)
+        else:
+            _plan_again(conn, settings, span, moment, f"Plan {item.title} again", take_back)
         log.info("unchecked %r", item.title)
         return _view(conn, settings, week, moment)
 
@@ -1227,17 +1251,21 @@ def _planned_span(conn: Connection, settings: SolverSettings, item: Item, moment
     return first, max([first + (MAX_SPAN_WEEKS - 1) * ONE_WEEK, *weeks_touched(item, settings.timezone, moment)])
 
 
-def _plan_again(conn: Connection, settings: SolverSettings, span: tuple[date, date], moment: datetime, summary: str) -> None:
-    """After an uncheck (already saved), re-plan `span` as a new plan to accept or discard.
-
-    The stored plan is the baseline as it is, its work now without a session: planning a baseline
-    first would place that work there and show nothing moving. Saved right away when no block moves.
-    Discarding leaves the work without a session ("Not placed yet").
-    """
+def _plan_again(
+    conn: Connection,
+    settings: SolverSettings,
+    span: tuple[date, date],
+    moment: datetime,
+    summary: str,
+    take_back: Callable[[Connection], None],
+) -> None:
+    """An uncheck (`take_back`) and the re-plan of `span` it needs, as one new plan to accept or discard,
+    like any other change: saved right away when no block moves. Discard undoes the uncheck too, so the
+    session or subtask stays checked off and no work is left without a place."""
     first, last = span
     _change_and_plan(
-        conn, settings, lambda _: None, first, last, moment, log_name=summary, timed_out=CHANGE_TIMED_OUT,
-        broke=items_would_not_fit, propose=summary, save_if_only=set(), baseline=False,
+        conn, settings, take_back, first, last, moment, log_name=summary, timed_out=CHANGE_TIMED_OUT,
+        broke=items_would_not_fit, propose=summary, save_if_only=set(),
     )
 
 
@@ -1284,6 +1312,44 @@ class PullIn(BaseModel):
     propose: bool = True  # shown as a new plan when other sessions move; saved right away when none do
 
 
+def _pull_blocks(
+    conn: Connection,
+    settings: SolverSettings,
+    item: Item,
+    blocks: list[Block],
+    frames: list[WorkFrame],
+    start: datetime,
+    end: datetime,
+    moment: datetime,
+    check_way: bool = True,
+) -> tuple[Block, list[Block]] | str:
+    """How Pull in would move `item`'s next session after [start, end) into it: (that session, the blocks
+    to save), or why it can't. The offer and the button both ask this, so an offered Pull in never fails.
+
+    A session no longer than the freed time moves in at its start (the rest stays free). A longer one is
+    split, only if the item is splittable and both pieces are at least its shortest: a piece that fills the
+    freed time, and the rest where the session was.
+    """
+    start = max(start.astimezone(UTC), open_from_moment(moment, settings.slot_min))
+    end = end.astimezone(UTC)
+    later = [b for b in projects.sessions_ahead(item.id, blocks, moment) if b.start >= end]
+    if not later or end <= start:
+        return NOTHING_TO_PULL
+    session = later[0]
+    length, room = session.end - session.start, end - start
+    if length <= room:
+        put = [replace(session, start=start, end=start + length, locked=True)]
+    else:
+        sized = effective_item(item, blocks, frames, settings, moment)
+        shortest = timedelta(minutes=sized.min_chunk_min or 0)
+        if sized.min_chunk_min is None or room < shortest or length - room < shortest:
+            return PULL_TOO_LONG
+        put = [Block(item.id, start, end, locked=True), replace(session, end=session.start + (length - room))]
+    if check_way and (blocker := _in_the_way(conn, put[0], moment)) is not None:
+        return f"{blocker} is there already."
+    return session, put
+
+
 @app.post("/api/freed/pull")
 def pull_in(request: PullIn, week: date) -> WeekOut:
     """Move the item's next session after the freed time into it, locked there ("Pull in").
@@ -1296,24 +1362,12 @@ def pull_in(request: PullIn, week: date) -> WeekOut:
         item = store.get_item(conn, request.item_id)
         if item is None:
             raise HTTPException(status_code=404, detail=ITEM_GONE)
-        slot = settings.slot_min
-        start = max(request.start.astimezone(UTC), open_from_moment(moment, slot))
-        end = request.end.astimezone(UTC)
-        later = [b for b in projects.sessions_ahead(item.id, store.list_blocks(conn), moment) if b.start >= end]
-        if not later or end <= start:
-            raise HTTPException(status_code=422, detail=NOTHING_TO_PULL)
-        session = later[0]
-        length, room = session.end - session.start, end - start
-        sized = effective_item(item, store.list_blocks(conn), store.list_work_frames(conn), settings, moment)
-        shortest = timedelta(minutes=sized.min_chunk_min or 0)
-        if length <= room:
-            put = [replace(session, start=start, end=start + length, locked=True)]
-        elif sized.min_chunk_min is not None and room >= shortest and length - room >= shortest:
-            put = [Block(item.id, start, end, locked=True), replace(session, end=session.start + (length - room))]
-        else:
-            raise HTTPException(status_code=422, detail=PULL_TOO_LONG)
-        if (blocker := _in_the_way(conn, put[0], moment)) is not None:
-            raise HTTPException(status_code=422, detail=f"{blocker} is there already.")
+        blocks = store.list_blocks(conn)
+        frames = store.list_work_frames(conn)
+        pulled = _pull_blocks(conn, settings, item, blocks, frames, request.start, request.end, moment)
+        if isinstance(pulled, str):
+            raise HTTPException(status_code=422, detail=pulled)
+        session, put = pulled
         summary = f"Pull in {item.title}"
         weeks = weeks_of_blocks([session, *put], settings.timezone) + list(span_for_item(item, settings.timezone, moment))
         first = max(min(weeks), local_monday(moment, settings.timezone))
@@ -2358,6 +2412,7 @@ class SubtaskOut(BaseModel):
     check_in_week: date | None = None
     completed_at: datetime | None = None  # marked done as a whole, for "Done Thu, Dec 10" (Part B)
     logged_min: int = 0  # time from Log time, part of done_min
+    skipped_min: int = 0  # missed time answered with Skip, never placed again (0 once done)
 
 
 class ProjectOut(BaseModel):
@@ -2369,9 +2424,9 @@ class ProjectOut(BaseModel):
     in_order: bool
     subtasks: list[SubtaskOut]
     done_count: int  # subtasks done
-    done_min: int  # minutes done across its subtasks
+    done_min: int  # minutes done across its subtasks, each counted up to its estimate (all of it once done)
     total_min: int  # minutes of work across its subtasks
-    at_risk: bool  # some of its work didn't fit before it's due
+    at_risk: bool  # some of its work didn't fit before it's due, or was skipped and isn't placed
 
 
 PROJECT_GONE = "That project no longer exists."
@@ -2695,8 +2750,10 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
     left = left_over_min(conn, settings, first, last, moment)
     out = []
     for subtask in subtasks:
-        # Its whole estimate, rounded to the slot grid like the planner's (done work included).
-        estimate = effective_item(subtask, blocks, frames, settings, moment).estimate_min or 0
+        # Its whole estimate as typed, rounded to the slot grid like the planner's (done work included). Read as
+        # if not completed: the planner shrinks a completed one to what its sessions covered, which would
+        # shrink a subtask marked done early (or grow one logged past its estimate) on the page.
+        estimate = effective_item(replace(subtask, completed_at=None), blocks, frames, settings, moment).estimate_min or 0
         progress = projects.subtask_progress(subtask, estimate, blocks, moment)
         nxt = progress.next_block
         missing = left.get(subtask.id)
@@ -2725,6 +2782,7 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
                 ),
                 completed_at=subtask.completed_at,
                 logged_min=sum(b.actual_min or 0 for b in blocks if b.item_id == subtask.id and b.logged),
+                skipped_min=progress.skipped_min,
             )
         )
     due = project.deadline.astimezone(ZoneInfo(settings.timezone))
@@ -2737,9 +2795,11 @@ def _project_out(conn: Connection, settings: SolverSettings, project: Item, mome
         in_order=projects.in_order(project),
         subtasks=out,
         done_count=sum(s.done for s in out),
-        done_min=sum(s.done_min for s in out),
+        # Each subtask counts up to its estimate: a done one counts all of it (even marked done early),
+        # and time logged past it doesn't fill the bar for the others.
+        done_min=sum(s.estimate_min if s.done else min(s.done_min, s.estimate_min) for s in out),
         total_min=sum(s.estimate_min for s in out),
-        at_risk=any(s.left_over for s in out),
+        at_risk=any(s.left_over or s.skipped_min for s in out),
     )
 
 
@@ -3225,7 +3285,6 @@ def _change_and_plan(
     propose: str | None = None,
     save_if_only: set[UUID] | None = None,
     save_if_only_items: set[UUID] | None = None,
-    baseline: bool = True,
 ) -> bool:
     """Apply `change` and re-plan [first..last], or raise HTTPException and change nothing.
 
@@ -3246,9 +3305,7 @@ def _change_and_plan(
     waits. With `save_if_only` too (block ids), it is saved right away
     instead when no other block changed and no work is left over (+15 min).
     `save_if_only_items` also leaves out every block of those items (a fixed
-    event's session is placed again with a new id). Without `baseline`, the
-    span isn't planned before the change: the stored plan is compared as it is
-    (re-planning after an uncheck that was already saved).
+    event's session is placed again with a new id).
 
     The savepoint holds row locks while the solver runs. Only the same
     user's requests could wait on them, and those already wait for the
@@ -3258,8 +3315,7 @@ def _change_and_plan(
     held: store.StoredProposal | None = None
     try:
         with store.trial(conn) as attempt:
-            if baseline:
-                _plan_baseline(conn, settings, first, last, moment)
+            _plan_baseline(conn, settings, first, last, moment)
             before = left_over_min(conn, settings, first, last, moment)
             blocks_before = store.list_blocks(conn, include_archived=True)
             change(conn)

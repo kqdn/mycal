@@ -33,6 +33,8 @@ from mycal.recurrence import occurrence_dates, occurrence_on
 from mycal.settings import SolverSettings
 
 CHECK_IN_GRACE = timedelta(hours=4)
+# How far back a session checked off early looks for a free stretch to sit in (see done_early).
+EARLY_LOOKBACK = timedelta(days=1)
 CATCH_UP_PREFIX = "Catch up: "
 # A missed exact-time item is usually caught up from a recording, which takes longer.
 RECORDING_FACTOR = 1.25
@@ -127,8 +129,10 @@ def resolve(
     if block.start > moment:
         if answer is not Answer.YES or not finishable_early(block, item, settings, moment, any_day):
             raise Refused("It hasn't started yet.")
-        today = _local_midnight(moment.astimezone(ZoneInfo(settings.timezone)).date(), settings.timezone)
-        around = store.list_blocks(conn, today, moment + timedelta(minutes=settings.slot_min), include_archived=True)
+        around = store.list_blocks(
+            conn, moment - EARLY_LOOKBACK - timedelta(minutes=settings.slot_min),
+            moment + timedelta(minutes=settings.slot_min), include_archived=True,
+        )
         return Resolution(done_early(block, settings, moment, around))
     drop = _undo(conn, block, moment)
     length = _length(block)
@@ -171,9 +175,10 @@ def done_early(block: Block, settings: SolverSettings, moment: datetime, around:
     """The session done, moved back to when it was likely done, keeping its length (so it counts the same).
 
     It was done before its planned time, so its planned spot frees up. When is only a guess, so it goes
-    where it can't claim time spent on something else: the latest stretch of its length today, on the
-    slot grid, that ends by now and that none of `around` (blocks near today, its own aside) touches.
-    With no such stretch, it ends where the block in progress now began (or at now, with none), and may
+    where it can't claim time spent on something else: the latest stretch of its length in the last
+    EARLY_LOOKBACK (a day), on the slot grid, that ends by now and that none of `around` (blocks in that
+    time, its own aside) touches, even if that ends well before now (yesterday evening, say). Only with
+    no such stretch does it end where the block in progress now began (or at now, with none), and may
     overlap earlier ones; it never sits on top of what is happening now. Logged time isn't on the
     calendar, so it is no obstacle.
     """
@@ -183,7 +188,7 @@ def done_early(block: Block, settings: SolverSettings, moment: datetime, around:
     others = [b for b in around if b.id != block.id and not b.logged and b.start < moment]
     busy = [(floor_slot(b.start, slot), ceil_slot(b.end, slot)) for b in others]
     latest = min([floor_slot(moment, slot), *(floor_slot(b.start, slot) for b in others if b.end > moment)])
-    first = floor_slot(_local_midnight(moment.astimezone(ZoneInfo(settings.timezone)).date(), settings.timezone), slot)
+    first = ceil_slot(moment - EARLY_LOOKBACK, slot)
     end_slot = latest  # no free stretch today: it ends where what is running began, or at now
     for candidate in range(latest, first + size - 1, -1):
         if all(candidate <= start or candidate - size >= stop for start, stop in busy):
