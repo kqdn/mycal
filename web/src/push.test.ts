@@ -3,6 +3,7 @@ import { setTokenSource } from './auth'
 import {
   bannerDismissed,
   base64UrlToBytes,
+  closeSettledNotifications,
   dismissBanner,
   saveSubscription,
   subscriptionBody,
@@ -161,5 +162,23 @@ describe('the banner', () => {
     expect(bannerDismissed(kv)).toBe(false)
     dismissBanner(kv)
     expect(bannerDismissed(kv)).toBe(true)
+  })
+})
+
+describe('closeSettledNotifications', () => {
+  const shown = (tag: string) => ({ tag, close: vi.fn() })
+
+  it("closes check-in notifications whose session no longer waits, and nothing else", async () => {
+    const waiting = shown('check-in-a')
+    const settled = shown('check-in-b')
+    const other = shown('mycal-test')
+    expect(await closeSettledNotifications(new Set(['a']), async () => [waiting, settled, other])).toBe(1)
+    expect(settled.close).toHaveBeenCalled()
+    expect(waiting.close).not.toHaveBeenCalled()
+    expect(other.close).not.toHaveBeenCalled()
+  })
+
+  it("closes nothing when the notifications can't be read", async () => {
+    expect(await closeSettledNotifications(new Set(), () => Promise.reject(new Error('no worker')))).toBe(0)
   })
 })

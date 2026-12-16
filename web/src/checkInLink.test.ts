@@ -23,6 +23,12 @@ describe('readCheckInLink', () => {
     expect(readCheckInLink('?check-in=not-an-id&week=2026-11-16')).toBeNull()
     expect(readCheckInLink(`?check-in=${ID}&week=Monday`)).toBeNull()
   })
+
+  it("reads a notification button's action, and drops one it doesn't know", () => {
+    expect(readCheckInLink(`?check-in=${ID}&week=2026-11-16&do=finish`)).toEqual({ blockId: ID, week: '2026-11-16', do: 'finish' })
+    expect(readCheckInLink(`?check-in=${ID}&week=2026-11-16&do=done`)?.do).toBe('done')
+    expect(readCheckInLink(`?check-in=${ID}&week=2026-11-16&do=delete`)).toEqual({ blockId: ID, week: '2026-11-16' })
+  })
 })
 
 describe('remembering across sign-in', () => {
@@ -41,6 +47,12 @@ describe('remembering across sign-in', () => {
     rememberCheckInLink({ blockId: ID, week: '2026-11-16' }, kv)
     expect(takeRememberedCheckInLink(kv)).toEqual({ blockId: ID, week: '2026-11-16' })
     expect(takeRememberedCheckInLink(kv)).toBeNull()
+  })
+
+  it("keeps a button's action across sign-in", () => {
+    const kv = memory()
+    rememberCheckInLink({ blockId: ID, week: '2026-11-16', do: 'finish' }, kv)
+    expect(takeRememberedCheckInLink(kv)).toEqual({ blockId: ID, week: '2026-11-16', do: 'finish' })
   })
 
   it('drops something unreadable', () => {
@@ -65,6 +77,15 @@ describe('linkOutcome', () => {
   it('says when the session is gone', () => {
     expect(linkOutcome([], ID).kind).toBe('gone')
   })
+
+  it("carries out a button's action on a subtask's session still waiting, and otherwise just opens it", () => {
+    const session = { id: ID, status: 'planned', project_id: 'p1' } as Block
+    expect(linkOutcome([session], ID, 'finish')).toEqual({ kind: 'act', block: session, action: 'finish' })
+    expect(linkOutcome([session], ID).kind).toBe('open')
+    expect(linkOutcome([block('planned')], ID, 'done').kind).toBe('open') // not a subtask
+    expect(linkOutcome([{ ...session, status: 'unanswered' }], ID, 'done').kind).toBe('open') // answer it late by hand
+    expect(linkOutcome([{ ...session, status: 'done' }], ID, 'done').kind).toBe('answered')
+  })
 })
 
 describe('the service worker', () => {
@@ -81,7 +102,10 @@ describe('the service worker', () => {
     let waited: Promise<unknown> = Promise.resolve()
     listeners.get('push')?.({ data: { json: () => payload, text: () => '' }, waitUntil: (p: Promise<unknown>) => (waited = p) })
     await waited
-    return showNotification.mock.calls[0] as unknown as [string, { tag?: string; data: { url: string } }]
+    return showNotification.mock.calls[0] as unknown as [
+      string,
+      { tag?: string; data: { url: string }; actions?: { action: string; title: string }[] },
+    ]
   }
 
   it("shows a check-in with its session's tag and link", async () => {
@@ -92,6 +116,17 @@ describe('the service worker', () => {
     expect(options.data.url).toBe(url)
   })
 
+  it("gives a subtask's session its two buttons, and other sessions none", async () => {
+    const url = `/?check-in=${ID}&week=2026-11-16`
+    const [, subtask] = await show({ title: 'Check in: Draft', url, tag: `check-in-${ID}`, subtask: true })
+    expect(subtask.actions).toEqual([
+      { action: 'done', title: 'Done' },
+      { action: 'finish', title: 'Finished the whole subtask' },
+    ])
+    const [, plain] = await show({ title: 'Check in: Lecture', url, tag: `check-in-${ID}` })
+    expect(plain.actions).toBeUndefined()
+  })
+
   it('shows a push without a tag as before', async () => {
     const [, options] = await show({ title: 'MyCal test', body: 'Sent' })
     expect(options.tag).toBeUndefined()
@@ -99,7 +134,7 @@ describe('the service worker', () => {
   })
 
   /** Tap a notification in web/public/sw.js with a stand-in `self`; returns its cache and what it did. */
-  async function tap(url: string, windows: { url: string }[]) {
+  async function tap(url: string, windows: { url: string }[], action = '') {
     const listeners = new Map<string, (event: unknown) => void>()
     const store = memoryCaches()
     const posted = vi.fn()
@@ -117,6 +152,7 @@ describe('the service worker', () => {
     let waited: Promise<unknown> = Promise.resolve()
     listeners.get('notificationclick')?.({
       notification: { close: () => undefined, data: { url } },
+      action,
       waitUntil: (p: Promise<unknown>) => (waited = p),
     })
     await waited
@@ -132,6 +168,13 @@ describe('the service worker', () => {
     const running = await tap(url, [{ url: 'https://mycal.example/?view=today' }])
     expect(running.posted).toHaveBeenCalledWith({ type: 'open', url: `https://mycal.example${url}` })
     expect(await takeTappedCheckInLink(Date.now(), running.store)).toEqual({ blockId: ID, week: '2026-11-16' })
+  })
+
+  it("adds a tapped button to the link, for the page to carry out", async () => {
+    const url = `/?check-in=${ID}&week=2026-11-16`
+    const tapped = await tap(url, [], 'finish')
+    expect(tapped.opened).toHaveBeenCalledWith(`https://mycal.example${url}&do=finish`)
+    expect(await takeTappedCheckInLink(Date.now(), tapped.store)).toEqual({ blockId: ID, week: '2026-11-16', do: 'finish' })
   })
 })
 

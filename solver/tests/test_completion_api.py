@@ -145,6 +145,17 @@ def test_finished_the_whole_subtask_removes_its_sessions_ahead(client: TestClien
     assert ok(client.get("/api/check-ins")) == []
 
 
+def test_a_subtask_check_in_says_it_is_one(client: TestClient, clock: Clock) -> None:
+    """The check-in dialog offers "Finished the whole subtask" only for these."""
+    before = set_up(client)
+    first = blocks_of(before, "Build")[0]
+    clock.moment = when(first["end"])
+
+    [check_in] = [c for c in ok(client.get("/api/check-ins")) if c["block_id"] == first["id"]]
+
+    assert check_in["subtask"] is True
+
+
 def test_finishing_is_only_for_a_subtask_and_with_yes(client: TestClient, clock: Clock) -> None:
     before = set_up(client)
     [session] = blocks_of(before, "Write up")

@@ -14,7 +14,7 @@ export type Answer = CheckInRequest['answer']
  */
 export type CheckInTarget = Pick<
   CheckIn,
-  'block_id' | 'title' | 'start' | 'end' | 'fixed' | 'status' | 'done_min' | 'on_miss' | 'choices'
+  'block_id' | 'title' | 'start' | 'end' | 'fixed' | 'status' | 'done_min' | 'on_miss' | 'choices' | 'subtask'
 > & { missed_action?: MissedAction | null }
 
 export const ANSWERS: { value: Answer; label: string }[] = [
@@ -51,7 +51,13 @@ export function targetFromBlock(block: Block): CheckInTarget {
     missed_action: block.missed_action,
     on_miss: block.on_miss,
     choices: block.fixed ? ['catch_up', 'skip'] : ['reschedule', 'catch_up', 'skip'],
+    subtask: Boolean(block.project_id),
   }
+}
+
+/** Whether the check-in offers "Finished the whole subtask" (Part B): a subtask's session not answered yet. */
+export function canFinishSubtask(target: CheckInTarget): boolean {
+  return Boolean(target.subtask) && target.status === 'planned'
 }
 
 /** A fresh form: the earlier answer and its choice for the missed time, if any, else the item's own policy. */

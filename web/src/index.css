@@ -590,6 +590,11 @@ button.miss-tile:hover {
   text-align: center;
 }
 
+/* "Finished the whole subtask" (Part B): under the answers, a whole row. */
+.check-in-finish {
+  width: 100%;
+}
+
 .popover-check-in {
   font-size: 13px;
   color: var(--text);

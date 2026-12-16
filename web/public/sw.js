@@ -20,6 +20,15 @@ self.addEventListener('push', (event) => {
     data: { url: data.url || '/', sentAt: data.sentAt || null },
   }
   if (data.tag) options.tag = data.tag
+  // A subtask's session (Part B) gets two buttons where the platform shows them (not iOS: there a tap
+  // opens the check-in, which has "Finished the whole subtask"). The page does the work: this worker has
+  // no sign-in, so a button only opens the check-in's link with `do=` (checkInLink.ts).
+  if (data.subtask) {
+    options.actions = [
+      { action: 'done', title: 'Done' },
+      { action: 'finish', title: 'Finished the whole subtask' },
+    ]
+  }
   event.waitUntil(self.registration.showNotification(data.title || 'MyCal', options))
 })
 
@@ -30,7 +39,9 @@ const TAPPED_KEY = '/tapped-link'
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const url = new URL(event.notification.data?.url || '/', self.location.origin).href
+  const target = new URL(event.notification.data?.url || '/', self.location.origin)
+  if (event.action === 'done' || event.action === 'finish') target.searchParams.set('do', event.action)
+  const url = target.href
   event.waitUntil(
     // First keep the link where the page looks each time it comes to the front: on iOS the address
     // given to openWindow and the message below can both be lost (a suspended window isn't listed, so

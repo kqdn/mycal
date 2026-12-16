@@ -6,6 +6,7 @@ import {
   answerHint,
   answerQuestion,
   asksAction,
+  canFinishSubtask,
   checkInRequest,
   confirmLabel,
   emptyCheckIn,
@@ -155,6 +156,22 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
     }
   }
 
+  // "Finished the whole subtask" (Part B): Yes for this session, and its subtask done, with its sessions
+  // ahead removed. A check-off, saved with no re-plan; the page shows its Undo bar.
+  async function finish() {
+    if (saving) return
+    setSaving(true)
+    setServerError(null)
+    try {
+      const week = await answerCheckIn(target.block_id, { answer: 'yes', finish: true }, weekStart)
+      onSaved(week, { form, catchUp: null })
+      dialog.current?.close()
+    } catch (error) {
+      setServerError(error instanceof WeekError ? error.message : "Can't reach the planner. Is uv run mycal-api running?")
+      setSaving(false)
+    }
+  }
+
   function saveCatchUp(request: ItemRequest): Promise<Week> {
     // A changed catch-up item always moves work, so it is always a proposal.
     return answerCheckIn(target.block_id, { ...checkInRequest(form, question !== null), catch_up: request, propose: true }, weekStart)
@@ -169,6 +186,11 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
   const tile = preview === null ? null : missTile(preview, slotMin)
   const grace = graceLine(target, timezone, openedAt)
   const close = () => dialog.current?.close()
+  const finishButton = canFinishSubtask(target) && (
+    <button type="button" className="secondary-button check-in-finish" onClick={() => void finish()}>
+      Finished the whole subtask
+    </button>
+  )
 
   // The fields after the answer. Desktop shows them under the answers; the phone, inside the picked card.
   const doneField = form.answer === 'partly' && (
@@ -296,6 +318,7 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
               <button type="submit" className="primary-button check-in-confirm">
                 {saving ? 'Saving...' : confirmLabel(form, question !== null)}
               </button>
+              {finishButton}
               {grace && <p className="hint check-in-grace">{grace}</p>}
             </fieldset>
           </div>
@@ -351,6 +374,7 @@ export function CheckInDialog({ target, timezone, weekStart, frames, slotMin, ba
             {actionField}
             {missed}
 
+            {finishButton}
             {grace && <p className="hint check-in-grace">{grace}</p>}
           </fieldset>
         </div>

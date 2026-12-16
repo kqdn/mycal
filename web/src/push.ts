@@ -40,6 +40,39 @@ export function listenForOpen(): void {
   })
 }
 
+/** A shown notification, as closeSettledNotifications needs it. */
+export interface ShownNotification {
+  tag: string
+  close(): void
+}
+
+/** The check-in notifications this app is showing, or none where there's no service worker. */
+async function shownNotifications(): Promise<ShownNotification[]> {
+  if (!('serviceWorker' in navigator)) return []
+  const registration = await navigator.serviceWorker.getRegistration()
+  return registration ? registration.getNotifications() : []
+}
+
+const CHECK_IN_TAG = 'check-in-' // the job's tag: check-in-<session id> (solver/src/mycal/job.py)
+
+/**
+ * Close the check-in notifications whose session no longer waits for an answer (Part B): answered here or
+ * on another device, or settled by a check-off (its subtask finished, say). `waiting` is the ids of the
+ * sessions the check-in list still has. Returns how many it closed. Never throws.
+ */
+export async function closeSettledNotifications(
+  waiting: Set<string>,
+  shown: () => Promise<ShownNotification[]> = shownNotifications,
+): Promise<number> {
+  try {
+    const settled = (await shown()).filter((n) => n.tag.startsWith(CHECK_IN_TAG) && !waiting.has(n.tag.slice(CHECK_IN_TAG.length)))
+    settled.forEach((n) => n.close())
+    return settled.length
+  } catch {
+    return 0
+  }
+}
+
 /** The current push subscription, or null. */
 export async function currentSubscription(): Promise<PushSubscription | null> {
   const registration = await registerServiceWorker()

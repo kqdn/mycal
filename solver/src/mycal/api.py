@@ -392,6 +392,7 @@ class CheckInOut(BaseModel):
     done_min: int | None
     on_miss: str  # what a No does: the item's policy, with Reschedule as Skip for an exact item
     choices: list[str]  # what the missed part can do instead
+    subtask: bool = False  # a project's subtask: its check-in offers "Finished the whole subtask" (Part B)
 
 
 class CheckInIn(BaseModel):
@@ -1855,6 +1856,7 @@ def _check_in_out(block: Block, item: Item) -> CheckInOut:
         done_min=block.actual_min,
         on_miss=policy.value,
         choices=[c.value for c in choices],
+        subtask=item.parent_id is not None,
     )
 
 

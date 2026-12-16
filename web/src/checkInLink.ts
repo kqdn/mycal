@@ -4,23 +4,38 @@
 import type { Block } from './api'
 import type { DateString } from './time'
 
-/** A notification's link: which session, and the week it's in. */
+/** What a notification's action button asks for (Part B): this session done, or its whole subtask. */
+export type LinkAction = 'done' | 'finish'
+
+/** A notification's link: which session, the week it's in, and the action button tapped, if one was. */
 export interface CheckInLink {
   blockId: string
   week: DateString
+  do?: LinkAction
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const REMEMBERED = 'mycal.checkInLink'
 
-/** The link in an address's query (`?check-in=...&week=...`), or null if it has none or it's malformed. */
+/**
+ * The link in an address's query (`?check-in=...&week=...`, and `&do=done|finish` from an action button),
+ * or null if it has none or it's malformed. An unknown `do` is dropped: the check-in just opens.
+ */
 export function readCheckInLink(search: string): CheckInLink | null {
   const params = new URLSearchParams(search)
   const blockId = params.get('check-in')
   const week = params.get('week')
   if (!blockId || !ID.test(blockId) || !week || !DATE.test(week)) return null
-  return { blockId: blockId.toLowerCase(), week }
+  const action = params.get('do')
+  const link: CheckInLink = { blockId: blockId.toLowerCase(), week }
+  if (action === 'done' || action === 'finish') link.do = action
+  return link
+}
+
+/** The query that readCheckInLink reads back. */
+export function checkInSearch(link: CheckInLink): string {
+  return `?check-in=${link.blockId}&week=${link.week}${link.do ? `&do=${link.do}` : ''}`
 }
 
 type KeyValue = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -44,8 +59,7 @@ export function takeRememberedCheckInLink(kv: KeyValue | null = session()): Chec
   kv?.removeItem(REMEMBERED)
   if (!saved) return null
   try {
-    const { blockId, week } = JSON.parse(saved) as CheckInLink
-    return readCheckInLink(`?check-in=${blockId}&week=${week}`)
+    return readCheckInLink(checkInSearch(JSON.parse(saved) as CheckInLink))
   } catch {
     return null
   }
@@ -94,16 +108,23 @@ export async function takeTappedCheckInLink(
 }
 
 /** What opening the link does, given the week it points into. */
-export type LinkOutcome = { kind: 'open'; block: Block } | { kind: 'answered' } | { kind: 'gone' }
+export type LinkOutcome =
+  | { kind: 'open'; block: Block }
+  | { kind: 'act'; block: Block; action: LinkAction }
+  | { kind: 'answered' }
+  | { kind: 'gone' }
 
 /**
  * The check-in opens unless you answered it yourself (done, partly or not done). A session the 4-hour rule
  * counted as unanswered still opens, so it can be answered late, as Today's dashed circle allows.
+ * A notification's button (`do`) is carried out instead of opening, but only on a subtask's session still
+ * waiting for its answer; otherwise the check-in opens as for a plain tap.
  */
-export function linkOutcome(blocks: Block[], blockId: string): LinkOutcome {
+export function linkOutcome(blocks: Block[], blockId: string, action?: LinkAction): LinkOutcome {
   const block = blocks.find((b) => b.id === blockId)
   if (!block) return { kind: 'gone' }
   if (block.status === 'done' || block.status === 'partial' || block.status === 'missed') return { kind: 'answered' }
+  if (action && block.status === 'planned' && block.project_id) return { kind: 'act', block, action }
   return { kind: 'open', block }
 }
 

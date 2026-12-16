@@ -38,6 +38,7 @@ import { isPagerView } from './swipe'
 import { Pager } from './Pager'
 import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
 import { NotificationsBanner } from './NotificationsBanner'
+import { closeSettledNotifications } from './push'
 import {
   CHECK_IN_LINK_EVENT,
   linkOutcome,
@@ -170,13 +171,22 @@ export default function App({ account }: { account: Account }) {
         }
         lastPending.current = key
         setCheckIns(list)
+        void closeSettledNotifications(new Set(list.map((c) => c.block_id)))
       })
       .catch(() => {}) // the week's own banner says when the planner can't be reached
   }, [])
   useEffect(() => {
     refreshCheckIns()
     const id = window.setInterval(refreshCheckIns, 60_000)
-    return () => window.clearInterval(id)
+    // Coming to the front also asks, so notifications settled meanwhile close right away.
+    const onShow = () => {
+      if (document.visibilityState === 'visible') refreshCheckIns()
+    }
+    document.addEventListener('visibilitychange', onShow)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onShow)
+    }
   }, [refreshCheckIns])
   // What a finishing delete needs to know now, not when it started.
   const viewing = useRef(weekStart)
@@ -308,12 +318,30 @@ export default function App({ account }: { account: Account }) {
   useEffect(() => {
     if (!link || view !== 'week' || !readyWeek || waiting) return
     if (readyWeek.week_start !== mondayOf(link.week)) return
-    const outcome = linkOutcome(readyWeek.blocks, link.blockId)
+    const outcome = linkOutcome(readyWeek.blocks, link.blockId, link.do)
     setLink(null)
-    if (outcome.kind === 'open') setCheckingIn(targetFromBlock(outcome.block))
+    if (outcome.kind === 'act') void actOnLinkNow.current(outcome.block, outcome.action)
+    else if (outcome.kind === 'open') setCheckingIn(targetFromBlock(outcome.block))
     else if (outcome.kind === 'answered') setInfo({ title: 'Already checked in', body: 'You answered this session already.' })
     else setInfo({ title: 'Nothing to check in', body: "That session isn't on your schedule any more." })
   }, [link, view, readyWeek, waiting])
+
+  /**
+   * A notification's button (Part B): "Done" answers Yes for the session, "Finished the whole subtask" also
+   * marks its subtask done. A check-off like any other, with the Undo bar. If it fails, the check-in opens.
+   */
+  async function actOnLink(block: Block, action: 'done' | 'finish') {
+    try {
+      showSaved(await answerCheckIn(block.id, { answer: 'yes', finish: action === 'finish' }, weekStart))
+      setReload((n) => n + 1)
+    } catch (error) {
+      setPageProblem({ title: "Couldn't check it off", body: error instanceof WeekError ? error.message : "Can't reach the planner." })
+      setCheckingIn(targetFromBlock(block))
+    }
+  }
+  // The effect above calls the latest one, which sees the week and handlers of this render.
+  const actOnLinkNow = useRef(actOnLink)
+  actOnLinkNow.current = actOnLink
 
   // Frames and rules (on Settings) reach every week, so the Week page fetches its week again
   // each time it is shown after that page. Today saves into this week only, so

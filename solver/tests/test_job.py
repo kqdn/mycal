@@ -106,6 +106,27 @@ def test_a_session_that_just_ended_is_notified_once(jobconn: store.Connection) -
     assert push.ttl == int((block.end + timedelta(hours=4) - NOW).total_seconds())
 
 
+def test_a_subtask_session_says_so_for_its_notification_actions(jobconn: store.Connection) -> None:
+    user = new_user(jobconn)
+    plain = session(jobconn, user, timedelta(minutes=5))
+    store.act_as(jobconn, user)
+    deadline = datetime(2026, 11, 20, 1, tzinfo=UTC)
+    project = Item("Essay", FlexPreset.PROJECT, deadline=deadline, preset_params={"in_order": False, "order": []})
+    draft = Item("Draft", FlexPreset.BEFORE_DEADLINE, estimate_min=60, deadline=deadline, parent_id=project.id, checkable=True)
+    store.put_item(jobconn, project)
+    store.put_item(jobconn, draft)
+    part = Block(draft.id, NOW - timedelta(minutes=65), NOW - timedelta(minutes=5))
+    store.put_blocks(jobconn, [part])
+    as_job(jobconn)
+    send = Recorder()
+
+    job.tick(jobconn, NOW, send)
+
+    payloads = {push.payload["tag"]: push.payload for push in send.sent}
+    assert payloads[f"check-in-{part.id}"]["subtask"] is True  # web/public/sw.js adds its two actions
+    assert "subtask" not in payloads[f"check-in-{plain.id}"]
+
+
 @pytest.mark.parametrize("ended_ago", [timedelta(minutes=16), timedelta(hours=2), timedelta(minutes=-5)])
 def test_nothing_is_sent_outside_the_last_15_minutes(jobconn: store.Connection, ended_ago: timedelta) -> None:
     user = new_user(jobconn)

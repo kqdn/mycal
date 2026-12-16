@@ -7,6 +7,7 @@ import {
   blockKind,
   canCheckIn,
   canDeleteSession,
+  canFinishSubtask,
   canExtend,
   checkInLine,
   checkInRequest,
@@ -265,5 +266,15 @@ describe('+15 min', () => {
 
   it('names one slot of the slot setting', () => {
     expect([extendLabel(15), extendLabel(30), extendLabel(60)]).toEqual(['+15 min', '+30 min', '+1h'])
+  })
+})
+
+describe('canFinishSubtask', () => {
+  it("offers Finished the whole subtask on a subtask's session still waiting for its answer", () => {
+    const session = targetFromBlock(block({ project_id: 'p1' }))
+    expect(session.subtask).toBe(true)
+    expect(canFinishSubtask(session)).toBe(true)
+    expect(canFinishSubtask({ ...session, status: 'done' })).toBe(false)
+    expect(canFinishSubtask(targetFromBlock(block({ project_id: null })))).toBe(false)
   })
 })

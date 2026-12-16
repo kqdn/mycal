@@ -61,7 +61,7 @@ class PushGone(Exception):
 @dataclass(frozen=True)
 class Outgoing:
     subscription: store.PushSubscription
-    payload: dict[str, str]
+    payload: dict[str, str | bool]
     ttl: int  # seconds the push service keeps trying; the check-in can't be answered after that
 
 
@@ -94,17 +94,20 @@ def send_push(outgoing: Outgoing) -> None:
         raise
 
 
-def notification(block: Block, item: Item, timezone: str, moment: datetime) -> tuple[dict[str, str], int]:
+def notification(block: Block, item: Item, timezone: str, moment: datetime) -> tuple[dict[str, str | bool], int]:
     """The push's payload for a session that just ended, and how long it stays worth delivering."""
     ended = block.end.astimezone(ZoneInfo(timezone))
     when = f"{ended:%-I:%M}{ended:%p}".lower().replace(":00", "")
-    payload = {
+    payload: dict[str, str | bool] = {
         "title": f"Check in: {item.title}",
         "body": f"Ended {when}. How did it go?",
         # The page opens it on Week (web/src/checkInLink.ts), so the link names the session's local week.
         "url": f"/?check-in={block.id}&week={local_monday(block.start, timezone).isoformat()}",
         "tag": f"check-in-{block.id}",  # the same session never shows twice on a device
     }
+    if item.parent_id is not None:
+        # A subtask's session (Part B): the service worker adds "Done" and "Finished the whole subtask".
+        payload["subtask"] = True
     ttl = int((block.end + checkins.CHECK_IN_GRACE - moment).total_seconds())
     return payload, max(ttl, 60)
 

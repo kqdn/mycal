@@ -68,6 +68,7 @@ export interface CheckIn {
   done_min: number | null
   on_miss: OnMiss
   choices: MissedAction[]
+  subtask?: boolean // a project's subtask: the check-in offers "Finished the whole subtask" (Part B)
 }
 
 /** POST /api/blocks/{id}/check-in */
