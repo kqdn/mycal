@@ -9,9 +9,10 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node (web/ later)
+# Node
 node_modules/
 dist/
+.wrangler/
 web/mobile-*.png
 
 # Local data and secrets
