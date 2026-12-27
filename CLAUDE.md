@@ -1,22 +1,24 @@
 # mycal (Smart Scheduler)
 
-A personal planner. I describe items (durations, windows, deadlines, subtasks), a constraint solver places them on my week, and progress bars make finishing things feel good. Solo use only for now.
+A personal planner. I describe items (durations, windows, deadlines, subtasks), a constraint solver places them on my week, and progress bars make finishing things feel good. Each person signs in to their own account (Supabase Auth, Google) and sees only their own data; scheduling is per person, with no shared calendars.
 
 Full spec: `docs/PRD.md`. Read it before changing the data model or the solver.
 
 ## Current milestone
 
-Milestone 11 (accounts, Postgres and hosting), step e: deploy and real check-in notifications. Steps a (notifications spike), b (process state into the database), c (the Postgres store) and d (users with Supabase Auth and row-level security) are done, and my data is claimed for my account. Step e is built in this order: push subscriptions (done), the every-minute check-in job (done), opening a check-in from a notification (done), the hosted-database settings (done), then the deploy to Fly.io. The deploy isn't done until I've subscribed on my phone (the installed pages.dev app, signed in, Settings, Notifications, Turn on) and received one real check-in notification from the hosted job, and tapping it opened that check-in; and, signed out on the phone, tapping one still opened the check-in after signing in (sign-in from the installed app may bounce through Safari, which doesn't share storage with it, so the kept link could be lost). Before the deploy the phone can't subscribe, since the installed app talks to pages.dev, which has no API yet, and Safari at `http://<mac-ip>:5173` isn't a secure context. The five steps (a to e) are under Milestones in `docs/PRD.md`; build them in order.
+Milestone 12, a public demo: "Try the demo" on the sign-in page opens an isolated sample week with no account (Supabase anonymous sign-in), which expires after 24 hours. Not started; it is planned in `docs/PRD.md` under Milestones.
 
-Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app), 7 (check-ins and on-miss policies), 8 (preview and accept re-plans: every change shows a new plan with Accept and Discard, except check-in Yes and Skip, which save right away), 9 (drag to move: a dragged block locks, and "+15 min" on a session still in progress) and 10 (a Today tab with a daily bar and circles that mark sessions done; projects with subtasks and a bar each; Back to edit from a new plan) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
+Milestone 11 (accounts, Postgres and hosting) is done and live: Supabase at migration 011, the API and check-in job on Fly (`mycal-api.fly.dev`), the page on https://mycal-8yr.pages.dev. Its deploy check passed on my phone on Dec 25, 2026: a real check-in notification from the hosted job opened its check-in, also after signing in from signed out. Part B (completion: check-offs, Finished the whole subtask, Log time, Undo, migration 011) is deployed with it. What's left of it is under Open questions in `docs/PRD.md`.
+
+Milestones 1 (solver package), 2 (read-only week view), 3 (storage, adding and deleting items), 4 (editing items), 5 (work frames and rules in the app), 6 (recurrence in the app), 7 (check-ins and on-miss policies), 8 (preview and accept re-plans: every change shows a new plan with Accept and Discard, except check-in Yes and Skip, which save right away), 9 (drag to move: a dragged block locks, and "+15 min" on a session still in progress), 10 (a Today tab with a daily bar and circles that mark sessions done; projects with subtasks and a bar each; Back to edit from a new plan) and 11 (Google sign-in, Postgres with row-level security, hosting and check-in notifications) are done, and so are keyboard shortcuts and click to add (an empty slot opens the New item dialog), both specced in `web/DESIGN.md`. The backtracking and CP-SAT engines both sit behind the same `solve()` interface, and the API calls `solve()` like any other caller. The full milestone order is in `docs/PRD.md` under Milestones.
 
 ## Stack
 
 | Part | Choice | Folder |
 | --- | --- | --- |
 | Solver | Python 3.12, OR-Tools CP-SAT, pytest; FastAPI API | `solver/` |
-| Frontend | React + TypeScript + Vite, installable PWA (PWA install later) | `web/` |
-| Storage | Postgres 17 through psycopg (local now, Supabase from Milestone 11 step d); numbered SQL migrations in `solver/src/mycal/migrations/` | `solver/src/mycal/store.py` |
+| Frontend | React + TypeScript + Vite, installable PWA with Web Push, on Cloudflare Pages | `web/` |
+| Storage | Postgres 17 through psycopg (local for development, Supabase hosted); numbered SQL migrations in `solver/src/mycal/migrations/` | `solver/src/mycal/store.py` |
 
 Python dependencies are managed with uv. Ask me before adding any new dependency.
 
