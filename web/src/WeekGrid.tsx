@@ -2,10 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type Poi
 import type { Block, Week } from './api'
 import { awaitsCheckIn, blockKind } from './checkIn'
 import { canDrag, dropAt } from './drag'
+import { sessionNumber } from './itemDetails'
 import { clickedLength } from './itemForm'
 import type { Arrow } from './proposal'
-import { initialScrollMinute, lanes, minutesToPx, pieces, slotAt, slotHasBegun, textMode, weekDates, type Lane, type Piece } from './layout'
+import { centerScrollTop, initialScrollMinute, lanes, minutesToPx, pieces, slotAt, slotHasBegun, textMode, weekDates, type Lane, type Piece } from './layout'
 import { hourLabel, range12, time12, toLocal, weekdayShort, type DateString } from './time'
+import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h)
 
@@ -228,7 +230,17 @@ export function WeekGrid({ week, onOpen, onAdd, focus, compare, onMove, moveBloc
     const target =
       scroller.current.querySelector<HTMLElement>(`[data-block-id="${revealing}"]`) ??
       scroller.current.querySelector<HTMLElement>('.other-spot')
-    target?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+    if (!target) return
+    if (!matchesMedia(PHONE_QUERY)) {
+      target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+      return
+    }
+    // Phone layout: scroll the grid alone. scrollIntoView would scroll the page too, and take the
+    // new-plan controls and the changes card off the screen with it.
+    const body = scroller.current
+    const top = target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
+    const head = body.querySelector<HTMLElement>('.week-head')?.offsetHeight ?? 0
+    body.scrollTo({ top: centerScrollTop(top, target.offsetHeight, body.clientHeight, head), behavior: 'smooth' })
   }, [reveal, revealing])
 
   return (
@@ -267,11 +279,13 @@ export function WeekGrid({ week, onOpen, onAdd, focus, compare, onMove, moveBloc
                   columns.current[day] = element
                 }}
                 className={hover?.date === date && !drag ? 'day-column can-add' : 'day-column'}
-                onMouseMove={(event) => {
+                onPointerMove={(event) => {
+                  // Only a real mouse: a tap would leave the outline stuck where the finger was.
+                  if (event.pointerType !== 'mouse') return
                   const minutes = drag ? null : slotUnder(event, date)
                   setHover(minutes === null ? null : { date, minutes })
                 }}
-                onMouseLeave={() => setHover(null)}
+                onPointerLeave={() => setHover(null)}
                 onPointerDown={() => {
                   closingPopover.current = document.querySelector(':popover-open') !== null
                 }}
@@ -420,6 +434,7 @@ interface BlockViewProps {
  * in the compare view selects its change instead, to show its other spot.
  */
 function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, onSelect, draggable, dragged, onPress }: BlockViewProps) {
+  const phone = usePhone()
   const start = toLocal(block.start, timezone)
   const end = toLocal(block.end, timezone)
   const style = { ...place(piece), ...across(lane) }
@@ -435,11 +450,16 @@ function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, o
   let label = `${block.title}, ${weekdayShort(start.date)} ${range12(start.minutes, end.minutes)}`
   if (block.locked) label += ', placed by you'
   if (tag) label += `. ${tag.text}. Select to show the other spot.`
-  // Squeezed into a lane beside an overlapping block, a change tag keeps only its arrow (or its word,
-  // like "New", when it has none); the full text shows on hover and stays in the label and the changes card.
-  const narrow = lane.lanes > 1
+  // Squeezed into a lane beside an overlapping block, or into a phone's narrow day column, a change tag
+  // keeps only its arrow (or its word, like "New", when it has none); the full text shows on hover and
+  // stays in the label and the changes card.
+  const narrow = lane.lanes > 1 || phone
   const tagShown = tag && narrow && tag.arrow ? '' : tag?.text
-  const second = tag ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : <span className="block-time">{range12(start.minutes, end.minutes)}</span>
+  // "9:00–11:00am · 2 of 3" on a wide block of an item with several sessions; the popover says it in full.
+  const numbered = sessionNumber(block)
+  if (numbered) label += `, session ${numbered}`
+  const time = range12(start.minutes, end.minutes) + (numbered && !narrow ? ` · ${numbered}` : '')
+  const second = tag ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : <span className="block-time">{time}</span>
   const lock = block.locked ? <LockIcon /> : null
 
   return (
@@ -468,7 +488,13 @@ function BlockView({ block, piece, lane, timezone, now, onOpen, tag, selected, o
         <span className="block-title">
           {lock}
           {block.title}
-          {tag && narrow ? <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} /> : ` · ${tag ? tag.text : time12(start.minutes)}`}
+          {tag && narrow ? (
+            <ChangeTag text={tagShown ?? ''} arrow={tag.arrow} />
+          ) : tag ? (
+            ` · ${tag.text}`
+          ) : (
+            <span className="block-time-inline">{` · ${time12(start.minutes)}`}</span>
+          )}
         </span>
       )}
       {mode === 'title-only' && (
@@ -518,8 +544,9 @@ function ChangeTag({ text, arrow }: { text: string; arrow: Arrow | null }) {
  */
 function across({ lane, lanes }: Lane): { left?: string; width?: string; right?: string } {
   if (lanes === 1) return {}
-  const share = `(100% - 16px) / ${lanes}`
-  return { left: `calc(12px + ${share} * ${lane})`, width: `calc(${share} - 2px)`, right: 'auto' }
+  // The insets are CSS variables so the phone layout's narrow columns can shrink them (index.css).
+  const share = `(100% - var(--block-inset-left, 12px) - var(--block-inset-right, 4px)) / ${lanes}`
+  return { left: `calc(var(--block-inset-left, 12px) + ${share} * ${lane})`, width: `calc(${share} - 2px)`, right: 'auto' }
 }
 
 function place(piece: Piece): { top: number; height: number } {

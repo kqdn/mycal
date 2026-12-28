@@ -6,9 +6,12 @@ import {
   bannerTitle,
   blockKind,
   canCheckIn,
+  canDeleteSession,
+  canFinishSubtask,
   canExtend,
   checkInLine,
   checkInRequest,
+  confirmLabel,
   emptyCheckIn,
   extendLabel,
   graceLine,
@@ -16,6 +19,7 @@ import {
   previewRequest,
   pendingKey,
   targetFromBlock,
+  updateCheckIn,
   validateCheckIn,
   type CheckInTarget,
 } from './checkIn'
@@ -55,6 +59,7 @@ function block(changes: Partial<Block>): Block {
     history: false,
     kept: 0,
     deleted: false,
+    deletes_alone: false,
     locked: false,
     on_miss: 'reschedule',
     ...changes,
@@ -83,7 +88,7 @@ describe('the check-in form', () => {
     expect(validateCheckIn({ answer: null, done: '', action: null }, ESSAY)).toHaveProperty('answer')
     expect(validateCheckIn({ answer: 'yes', done: '', action: null }, ESSAY)).toEqual({})
     expect(validateCheckIn({ answer: 'partly', done: '1h', action: 'skip' }, ESSAY).done).toBe(
-      "Use a length shorter than the session's 1h, like 30m.",
+      "Pick a length longer than 0 min and shorter than the session's 1h.",
     )
     expect(validateCheckIn({ answer: 'partly', done: '45m', action: 'skip' }, ESSAY)).toEqual({})
     expect(validateCheckIn({ answer: 'no', done: '', action: null }, ESSAY)).toHaveProperty('action')
@@ -105,6 +110,33 @@ describe('the check-in form', () => {
 
   it('offers no Reschedule for a fixed block', () => {
     expect(targetFromBlock(block({ fixed: true, on_miss: 'catch_up' })).choices).toEqual(['catch_up', 'skip'])
+  })
+})
+
+describe('both check-in layouts', () => {
+  it('send the same request for Partly, whichever order the fields are picked in', () => {
+    const start = emptyCheckIn(ESSAY)
+    // Desktop: the answer, the length, then the choice for the rest.
+    const desktop = [{ answer: 'partly' as const }, { done: '30m' }, { action: 'catch_up' as const }].reduce(updateCheckIn, start)
+    // Phone: the Partly card, its choice for the rest, then the length inside the card.
+    const phone = [{ answer: 'partly' as const }, { action: 'catch_up' as const }, { done: '30m' }].reduce(updateCheckIn, start)
+    expect(validateCheckIn(phone, ESSAY)).toEqual({})
+    expect(checkInRequest(phone)).toEqual(checkInRequest(desktop))
+    expect(checkInRequest(phone)).toEqual({ answer: 'partly', done_min: 30, action: 'catch_up' })
+  })
+
+  it('keep what was picked for another answer but send only what this one uses', () => {
+    const partly = updateCheckIn(updateCheckIn(emptyCheckIn(ESSAY), { answer: 'partly', done: '30m' }), { answer: 'yes' })
+    expect(partly.done).toBe('30m')
+    expect(checkInRequest(partly)).toEqual({ answer: 'yes' })
+  })
+
+  it('name the confirm button for what it does', () => {
+    const form = emptyCheckIn(ESSAY)
+    expect(confirmLabel(form, false)).toBe('Confirm')
+    expect(confirmLabel({ ...form, answer: 'no', action: 'catch_up' }, false)).toBe('Confirm and plan catch-up')
+    expect(confirmLabel({ ...form, answer: 'yes', action: 'catch_up' }, false)).toBe('Confirm') // Yes misses nothing
+    expect(confirmLabel({ ...form, answer: 'no', action: 'catch_up' }, true)).toBe('Save anyway')
   })
 })
 
@@ -224,7 +256,25 @@ describe('+15 min', () => {
     expect(canExtend({ ...session, deleted: true }, during)).toBe(false)
   })
 
+  it('"This session" follows the same rule, for work the server says can lose one session', () => {
+    const alone = { ...session, deletes_alone: true }
+    expect([canDeleteSession(alone, '2026-11-17T21:00:00Z'), canDeleteSession(alone, after)]).toEqual([true, true])
+    expect(canDeleteSession({ ...alone, checkable: false }, after)).toBe(false)
+    expect(canDeleteSession({ ...alone, status: 'done' }, after)).toBe(false)
+    expect(canDeleteSession(session, during)).toBe(false)
+  })
+
   it('names one slot of the slot setting', () => {
     expect([extendLabel(15), extendLabel(30), extendLabel(60)]).toEqual(['+15 min', '+30 min', '+1h'])
+  })
+})
+
+describe('canFinishSubtask', () => {
+  it("offers Finished the whole subtask on a subtask's session still waiting for its answer", () => {
+    const session = targetFromBlock(block({ project_id: 'p1' }))
+    expect(session.subtask).toBe(true)
+    expect(canFinishSubtask(session)).toBe(true)
+    expect(canFinishSubtask({ ...session, status: 'done' })).toBe(false)
+    expect(canFinishSubtask(targetFromBlock(block({ project_id: null })))).toBe(false)
   })
 })

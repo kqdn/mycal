@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Block, Proposal, Week } from './api'
 import {
   changeCount, changedBlocks, changesTitle, checkInProposes, otherSpot, otherWeekLine, otherWeekRows, overlapLines, proposalChanges,
-  shownWeek,
+  shownWeek, stepChange, weekWithChanges,
 } from './proposal'
 
 const LA = 'America/Los_Angeles'
@@ -12,12 +12,32 @@ function block(id: string, title: string, start: string, end: string): Block {
   return {
     id, item_id: `item-${id}`, title, start, end, fixed: false, session: 1, sessions: 1, placed_min: 60,
     estimate_min: 60, editable: true, series_id: null, checkable: true, status: 'planned', done_min: null,
-    missed_action: null, history: false, on_miss: 'reschedule', kept: 0, deleted: false, locked: false,
+    missed_action: null, history: false, on_miss: 'reschedule', kept: 0, deleted: false, deletes_alone: false, locked: false,
   }
 }
 
 const GYM = block('g', 'Gym', '2026-11-19T02:00:00Z', '2026-11-19T03:00:00Z') // Wed 6:00 to 7:00pm
 const READ = block('r', 'Read', '2026-11-18T22:00:00Z', '2026-11-19T00:00:00Z') // Wed 2:00 to 4:00pm
+
+describe('stepChange', () => {
+  const changes = [{ blockId: 'a' }, { blockId: 'b' }, { blockId: 'c' }]
+
+  it('starts at the first change going forward and the last going back', () => {
+    expect(stepChange(changes, null, 1)).toBe('a')
+    expect(stepChange(changes, null, -1)).toBe('c')
+  })
+
+  it('moves one change at a time and stops at either end', () => {
+    expect(stepChange(changes, 'a', 1)).toBe('b')
+    expect(stepChange(changes, 'b', -1)).toBe('a')
+    expect(stepChange(changes, 'c', 1)).toBeNull()
+    expect(stepChange(changes, 'a', -1)).toBeNull()
+  })
+
+  it('has nothing to step to without changes', () => {
+    expect(stepChange([], null, 1)).toBeNull()
+  })
+})
 
 describe('proposalChanges', () => {
   it('lists nothing when the proposal keeps every block', () => {
@@ -109,11 +129,11 @@ function at(day: number, hour: number): string {
 function prototypeWeek(): { current: Block[]; preview: Block[] } {
   const rows: [string, string, number, number, number, [number, number, number]?][] = [
     ['gymMon', 'Gym', 16, 17, 18, [16, 18, 19]],
-    ['cs70Tue', 'CS 70 lecture', 17, 11, 12.5],
+    ['lectureTue', 'Algorithms lecture', 17, 11, 12.5],
     ['labMeet', 'Lab meeting', 18, 14, 15],
     ['gymWed', 'Gym', 18, 17, 18],
     ['notes', 'Read lecture notes', 19, 9, 10],
-    ['lecture', 'CS 70 lecture', 19, 11, 12.5],
+    ['lecture', 'Algorithms lecture', 19, 11, 12.5],
     ['p13', 'Problems 1 to 3', 19, 14, 16],
     ['gymThu', 'Gym', 19, 18, 19, [19, 16.5, 17.5]],
     ['labRead', 'Lab reading', 19, 16.5, 17.25, [20, 16, 16.75]],
@@ -130,7 +150,7 @@ function prototypeWeek(): { current: Block[]; preview: Block[] } {
 }
 
 const PROPOSAL: Proposal = {
-  summary: 'Add Essay', blocks: [READ], unscheduled: [], left_over: [], overlaps: [], other_weeks: [],
+  summary: 'Add Essay', version: 1, blocks: [READ], unscheduled: [], left_over: [], overlaps: [], other_weeks: [],
 }
 
 describe('changesTitle', () => {
@@ -139,6 +159,22 @@ describe('changesTitle', () => {
     expect(changesTitle(0, PROPOSAL)).toBe('No blocks move')
     const elsewhere = { ...PROPOSAL, other_weeks: [{ week_start: '2026-11-23', changes: 1 }] }
     expect(changesTitle(0, elsewhere)).toBe('No blocks move in this week')
+  })
+})
+
+describe('weekWithChanges', () => {
+  const later = [{ week_start: '2026-11-30', changes: 2 }, { week_start: '2026-11-23', changes: 1 }]
+  const still = { blocks: [GYM], unscheduled: [], timezone: LA, proposal: { ...PROPOSAL, blocks: [GYM] } } as unknown as Week
+
+  it('opens the first other week when the new plan moves nothing in this one', () => {
+    expect(weekWithChanges({ ...still, proposal: { ...still.proposal!, other_weeks: later } })).toBe('2026-11-23')
+  })
+
+  it('stays when this week changes, nothing else does, or no plan waits', () => {
+    const moved = { ...still, proposal: { ...PROPOSAL, other_weeks: later } } as unknown as Week // Gym goes, Read comes
+    expect(weekWithChanges(moved)).toBeNull()
+    expect(weekWithChanges(still)).toBeNull()
+    expect(weekWithChanges({ ...still, proposal: null })).toBeNull()
   })
 })
 

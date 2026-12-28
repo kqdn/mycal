@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   acceptProposal,
+  answerCheckIn,
   clearWeekCache,
+  deleteBlock,
   deleteItem,
   deleteSeries,
   discardProposal,
@@ -11,24 +13,50 @@ import {
   loadWeek,
   extendBlock,
   moveBlock,
+  onCheckOff,
   peekWeek,
+  pullIn,
   splitSeries,
+  uncheckBlock,
+  undoLast,
   unlockBlock,
   updateItem,
   WeekError,
   type Block,
   type CheckIn,
+  type CheckOff,
   type Week,
 } from './api'
+import { CheckOffBar } from './CheckOffBar'
+import type { Account } from './AccountSection'
+import { BottomBar } from './BottomBar'
 import { CheckInBanner } from './CheckInBanner'
+import { newAction, viewFromParam, type BarTab } from './nav'
+import { SettingsButton } from './SettingsButton'
+import { SettingsSwipe } from './SettingsSwipe'
+import { isPagerView } from './swipe'
+import { Pager } from './Pager'
+import { matchesMedia, PHONE_QUERY, usePhone } from './usePhone'
+import { NotificationsBanner } from './NotificationsBanner'
+import { closeSettledNotifications } from './push'
+import {
+  CHECK_IN_LINK_EVENT,
+  linkOutcome,
+  readCheckInLink,
+  takeRememberedCheckInLink,
+  takeTappedCheckInLink,
+  type CheckInLink,
+} from './checkInLink'
+import { useNotifications } from './useNotifications'
 import { CheckInDialog } from './CheckInDialog'
 import { movedEvent, movedSeries } from './drag'
 import { pendingKey, targetFromBlock, type CheckInTarget } from './checkIn'
 import { weekAfterDelete } from './itemDetails'
 import { formAt, formFrom, toRequest, type ItemForm } from './itemForm'
-import { ItemPopover, type PopoverTarget, type Scope } from './ItemPopover'
+import { ItemPopover, type DeleteScope, type PopoverTarget, type Scope } from './ItemPopover'
 import { NewItemDialog } from './NewItemDialog'
-import { changedBlocks, otherSpot, proposalChanges, shownWeek } from './proposal'
+import { changedBlocks, otherSpot, proposalChanges, shownWeek, weekWithChanges } from './proposal'
+import { ProposalBar } from './ProposalBar'
 import { ChangesCard, CompareControls } from './ProposalBanner'
 import { MoveChoice } from './MoveChoice'
 import { formFromSeries, toSeriesRequest } from './repeatForm'
@@ -45,7 +73,9 @@ import { WeekGrid, type Compare } from './WeekGrid'
 type Problem = { title: string; body: string }
 type Result = { status: 'error'; problem: Problem } | { status: 'ready'; week: Week }
 type State = { status: 'loading' } | Result
-type View = 'today' | 'week' | 'projects' | 'rules'
+type View = 'today' | 'week' | 'projects' | 'settings'
+
+const PAGE_NAMES: Record<BarTab, string> = { today: 'Today', week: 'Week', projects: 'Projects' }
 
 /** The week in the URL (?week=2026-11-16), or this week's Monday. */
 function weekFromUrl(): DateString {
@@ -53,19 +83,42 @@ function weekFromUrl(): DateString {
   return param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? mondayOf(param) : mondayOf(today())
 }
 
-/** The page in the URL: ?view=today, projects or rules, anything else the week. */
+/** The page in the URL (see viewFromParam). */
 function viewFromUrl(): View {
-  const param = new URLSearchParams(window.location.search).get('view')
-  return param === 'today' || param === 'projects' || param === 'rules' ? param : 'week'
+  return viewFromParam(new URLSearchParams(window.location.search).get('view'))
 }
 
 function urlFor(view: View, weekStart: DateString): string {
   return view === 'week' ? `?week=${weekStart}` : `?view=${view}&week=${weekStart}`
 }
 
-export default function App() {
-  const [weekStart, setWeekStart] = useState(weekFromUrl)
-  const [view, setView] = useState(viewFromUrl)
+/**
+ * Put a page or week in the address. On desktop it's a new history entry, for Back and Forward. In the phone
+ * layout it replaces the current one: with history to go back to, iOS turns a swipe from the screen's left
+ * edge into Back, with its own page animation, over the pager's swipe (web/DESIGN.md, "Phone layout").
+ */
+function setUrl(url: string): void {
+  if (matchesMedia(PHONE_QUERY)) window.history.replaceState(null, '', url)
+  else window.history.pushState(null, '', url)
+}
+
+export default function App({ account }: { account: Account }) {
+  const notifications = useNotifications(account.userId)
+  // A tapped check-in notification (checkInLink.ts): from the address, or kept across signing in.
+  const [link, setLink] = useState<CheckInLink | null>(
+    () => readCheckInLink(window.location.search) ?? takeRememberedCheckInLink(),
+  )
+  const [weekStart, setWeekStart] = useState(() => (link ? mondayOf(link.week) : weekFromUrl()))
+  // The week just set, for the address: a handler that jumps weeks and then switches page (a new plan
+  // from Projects opens on Week) would otherwise write the week from before the jump.
+  const latestWeek = useRef(weekStart)
+  latestWeek.current = weekStart
+  const [view, setView] = useState<View>(() => (link ? 'week' : viewFromUrl()))
+  const [info, setInfo] = useState<Problem | null>(null) // a neutral note, like "Already checked in"
+  // The page Settings was opened from: its back link names it and the bottom bar lights it (Week when
+  // Settings is opened from the address or the desktop tab).
+  const [settingsFrom, setSettingsFrom] = useState<BarTab>('week')
+  const phone = usePhone()
   // Each result remembers which week it is for; a newer week shows as loading.
   const [result, setResult] = useState<{ for: DateString } & Result>()
   const [adding, setAdding] = useState(false)
@@ -118,13 +171,22 @@ export default function App() {
         }
         lastPending.current = key
         setCheckIns(list)
+        void closeSettledNotifications(new Set(list.map((c) => c.block_id)))
       })
       .catch(() => {}) // the week's own banner says when the planner can't be reached
   }, [])
   useEffect(() => {
     refreshCheckIns()
     const id = window.setInterval(refreshCheckIns, 60_000)
-    return () => window.clearInterval(id)
+    // Coming to the front also asks, so notifications settled meanwhile close right away.
+    const onShow = () => {
+      if (document.visibilityState === 'visible') refreshCheckIns()
+    }
+    document.addEventListener('visibilitychange', onShow)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onShow)
+    }
   }, [refreshCheckIns])
   // What a finishing delete needs to know now, not when it started.
   const viewing = useRef(weekStart)
@@ -136,6 +198,22 @@ export default function App() {
     openItem.current = open?.itemId ?? null
   }, [open])
   const closePopover = useCallback(() => setOpen(null), [])
+  // The last check-off (Part B), from any page: its Undo toast and freed-time question. `key` starts a new bar each time.
+  const [checkOff, setCheckOff] = useState<(CheckOff & { key: number }) | null>(null)
+  const [checkOffBusy, setCheckOffBusy] = useState<'undo' | 'pull' | null>(null)
+  const [checkOffError, setCheckOffError] = useState<string | null>(null)
+  useEffect(
+    () =>
+      onCheckOff((done) => {
+        setCheckOff((last) => ({ ...done, key: (last?.key ?? 0) + 1 }))
+        setCheckOffError(null)
+      }),
+    [],
+  )
+  const closeCheckOff = useCallback(() => {
+    setCheckOff(null)
+    setCheckOffError(null)
+  }, [])
   // A week already in memory renders right away, with no loading step.
   const inMemory = peekWeek(weekStart)
   const state: State = inMemory
@@ -159,7 +237,20 @@ export default function App() {
   const selected = proposal && selectedChange?.for === proposal.summary ? selectedChange.blockId : null
   const selectChange = (blockId: string) =>
     proposal && setSelectedChange(selected === blockId ? null : { for: proposal.summary, blockId })
+  // Select a change outright (the phone's ‹ and ›), where selectChange lets go of one picked twice.
+  const pickChange = (blockId: string) => proposal && setSelectedChange({ for: proposal.summary, blockId })
   const selectedRow = changes.find((c) => c.blockId === selected) ?? null
+  // The plan toggle, Discard (or Back to edit) and Accept: in the title row on desktop, in the new-plan bar on a phone.
+  const controls = proposal
+    ? {
+        showProposal: !showCurrent,
+        answering,
+        onShow: (showProposal: boolean) => setCurrentFor(showProposal ? null : proposal.summary),
+        onAccept: () => void answerProposal(true),
+        backToEdit: draft !== null,
+        onDiscard: () => void (draft ? backToEdit() : answerProposal(false)),
+      }
+    : null
   const compare: Compare | null = proposal
     ? {
         tags: new Map(
@@ -186,12 +277,78 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  // Frames and rules reach every week, so the Week page fetches its week again
+  // Tapping a check-in notification (web/DESIGN.md, "Notifications"): show its week, and drop `check-in`
+  // from the address so Back or a reload doesn't open it again. With the app already open, the service
+  // worker's message arrives as CHECK_IN_LINK_EVENT (push.ts) and opens it the same way, without a reload.
+  // The service worker also keeps the tapped link (checkInLink.ts, takeTappedCheckInLink), which is read
+  // here at startup and each time the app comes to the front: on iOS the address and the message can
+  // both be lost. Signed out, this isn't mounted, so the link waits until signing in.
+  // Also how a subtask on the Projects page opens its check-in.
+  const openLink = useCallback((next: CheckInLink) => {
+    setOpen(null)
+    setInfo(null)
+    setUrl(urlFor('week', mondayOf(next.week)))
+    setWeekStart(mondayOf(next.week))
+    setView('week')
+    setLink(next)
+  }, [])
+  useEffect(() => {
+    if (link) window.history.replaceState(null, '', urlFor('week', mondayOf(link.week)))
+    const onLink = (event: Event) => openLink((event as CustomEvent<CheckInLink>).detail)
+    const checkTapped = () => {
+      if (document.visibilityState !== 'visible') return
+      void takeTappedCheckInLink().then((tapped) => {
+        if (tapped) openLink(tapped)
+      })
+    }
+    checkTapped()
+    window.addEventListener(CHECK_IN_LINK_EVENT, onLink)
+    document.addEventListener('visibilitychange', checkTapped)
+    return () => {
+      window.removeEventListener(CHECK_IN_LINK_EVENT, onLink)
+      document.removeEventListener('visibilitychange', checkTapped)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
+  }, [])
+
+  // Open the linked check-in once its week has loaded. While a new plan waits, check-ins are blocked, so
+  // the link waits too and opens once the plan is accepted or discarded. Only a session answered by hand
+  // says "Already checked in"; one the 4-hour rule counted as unanswered opens, to answer late.
+  const readyWeek = state.status === 'ready' ? state.week : null
+  useEffect(() => {
+    if (!link || view !== 'week' || !readyWeek || waiting) return
+    if (readyWeek.week_start !== mondayOf(link.week)) return
+    const outcome = linkOutcome(readyWeek.blocks, link.blockId, link.do)
+    setLink(null)
+    if (outcome.kind === 'act') void actOnLinkNow.current(outcome.block, outcome.action)
+    else if (outcome.kind === 'open') setCheckingIn(targetFromBlock(outcome.block))
+    else if (outcome.kind === 'answered') setInfo({ title: 'Already checked in', body: 'You answered this session already.' })
+    else setInfo({ title: 'Nothing to check in', body: "That session isn't on your schedule any more." })
+  }, [link, view, readyWeek, waiting])
+
+  /**
+   * A notification's button (Part B): "Done" answers Yes for the session, "Finished the whole subtask" also
+   * marks its subtask done. A check-off like any other, with the Undo bar. If it fails, the check-in opens.
+   */
+  async function actOnLink(block: Block, action: 'done' | 'finish') {
+    try {
+      showSaved(await answerCheckIn(block.id, { answer: 'yes', finish: action === 'finish' }, weekStart))
+      setReload((n) => n + 1)
+    } catch (error) {
+      setPageProblem({ title: "Couldn't check it off", body: error instanceof WeekError ? error.message : "Can't reach the planner." })
+      setCheckingIn(targetFromBlock(block))
+    }
+  }
+  // The effect above calls the latest one, which sees the week and handlers of this render.
+  const actOnLinkNow = useRef(actOnLink)
+  actOnLinkNow.current = actOnLink
+
+  // Frames and rules (on Settings) reach every week, so the Week page fetches its week again
   // each time it is shown after that page. Today saves into this week only, so
   // coming back from it reloads the viewed week without dropping what's in memory.
   const lastView = useRef(view)
   useEffect(() => {
-    if (view === 'week' && lastView.current === 'rules') {
+    if (view === 'week' && lastView.current === 'settings') {
       clearWeekCache()
       setResult(undefined)
       setReload((n) => n + 1)
@@ -220,7 +377,7 @@ export default function App() {
     }
   }, [weekStart, reload])
 
-  async function remove(target: PopoverTarget, scope: Scope) {
+  async function remove(target: PopoverTarget, scope: DeleteScope) {
     const { itemId, title } = target
     const seriesId = seriesOf(target)
     setPending((ids) => new Set(ids).add(itemId))
@@ -231,8 +388,13 @@ export default function App() {
     })
     try {
       // "This one" on an occurrence deletes the item; the server skips its date so it doesn't come back.
+      // "This session" deletes one block and takes its time off the item.
       const week =
-        scope === 'series' && seriesId ? await deleteSeries(seriesId, weekStart) : await deleteItem(itemId, weekStart)
+        scope === 'session' && target.kind === 'block'
+          ? await deleteBlock(target.block.id, weekStart)
+          : scope === 'series' && seriesId
+            ? await deleteSeries(seriesId, weekStart)
+            : await deleteItem(itemId, weekStart)
       if (openItem.current === itemId) setOpen(null)
       // Only replace the displayed week if it's still the one being viewed;
       // other weeks were dropped from the cache and reload when viewed.
@@ -357,9 +519,33 @@ export default function App() {
   function showSaved(week: Week, from: Draft | null = null) {
     setResult({ for: weekStart, status: 'ready', week })
     setDraft(week.proposal ? from : null)
+    // A new plan that moves nothing in this week opens on the first week it does change.
+    const changed = weekWithChanges(week)
+    if (changed) goTo(changed)
+    // An older check-off's Undo can't run while a new plan waits (unchecking, say), so its bar goes.
+    if (week.proposal) setCheckOff(null)
     // Any change can add or settle check-ins; this week is already fresh, so don't reload it.
     lastPending.current = null
     refreshCheckIns()
+  }
+
+  /** The check-off bar's Undo or Pull in (Part B). Every page loads again, since either can change any of them. */
+  async function answerCheckOff(action: 'undo' | 'pull') {
+    const freed = checkOff?.freed
+    setCheckOffBusy(action)
+    setCheckOffError(null)
+    try {
+      const week =
+        action === 'undo' || !freed?.pull ? await undoLast(weekStart) : await pullIn(freed.spans[0], freed.pull.id, weekStart)
+      showSaved(week)
+      setReload((n) => n + 1)
+      setCheckOff(null)
+      if (week.proposal) show('week') // Pull in moved other sessions: accept or discard there
+    } catch (error) {
+      setCheckOffError(error instanceof WeekError ? error.message : "Can't reach the planner.")
+    } finally {
+      setCheckOffBusy(null)
+    }
   }
 
   /** Accept or Discard the new plan. True once nothing waits any more. */
@@ -368,11 +554,24 @@ export default function App() {
     setAnswering(accept ? 'accept' : 'discard')
     setProposalError(null)
     try {
-      showSaved(accept ? await acceptProposal(weekStart) : await discardProposal(weekStart))
+      showSaved(accept ? await acceptProposal(weekStart, proposal?.version ?? 0) : await discardProposal(weekStart))
       return true
     } catch (error) {
-      if (error instanceof WeekError && error.kind === 'missing') {
-        // Nothing waits any more (say, a check-in saved on its own): show the week as it is.
+      // The new plan moved on while it was shown (the check-in job counted a session as unanswered and
+      // carried that into it): nothing was saved. Show the updated plan, still waiting, with Back to edit
+      // kept, and say why, so Accept is only ever pressed on the plan on screen.
+      if (accept && error instanceof WeekError && error.kind === 'updated') {
+        setPageProblem({ title: 'The new plan was updated', body: error.message })
+        clearWeekCache()
+        setResult(undefined)
+        setReload((n) => n + 1)
+        return false
+      }
+      // Nothing waits any more (say, a check-in saved on its own), or Accept found the schedule changed
+      // since the plan was made and dropped it (409): show the week as it is now.
+      const stale = accept && error instanceof WeekError && error.kind === 'confirm'
+      if ((error instanceof WeekError && error.kind === 'missing') || stale) {
+        if (stale) setPageProblem({ title: "Couldn't accept the new plan", body: error.message })
         clearWeekCache()
         setResult(undefined)
         setDraft(null)
@@ -405,13 +604,14 @@ export default function App() {
   }
 
   function goTo(next: DateString) {
-    if (next === weekStart) return
-    window.history.pushState(null, '', urlFor('week', next))
+    if (next === latestWeek.current) return
+    latestWeek.current = next
+    setUrl(urlFor(view, next))
     setWeekStart(next)
   }
 
   // Keyboard shortcuts for the whole app (web/DESIGN.md, "Keyboard shortcuts"). The item
-  // popover and the Frames and rules page handle their own keys.
+  // popover and the Settings page handle their own keys.
   useShortcuts(view, (action) => {
     switch (action.type) {
       case 'tab':
@@ -486,9 +686,21 @@ export default function App() {
 
   function show(next: View) {
     if (next === view) return
+    if (next === 'settings' && isPagerView(view)) setSettingsFrom(view)
     setOpen(null)
-    window.history.pushState(null, '', urlFor(next, weekStart))
+    setUrl(urlFor(next, latestWeek.current))
     setView(next)
+  }
+
+  /** The bottom bar's New (phone layout): New project on Projects, else New item on the Week page. */
+  function newFromBar() {
+    const action = newAction(view)
+    if (action.kind === 'newProject') {
+      setAddingProject(true)
+      return
+    }
+    if (action.switchToWeek) show('week')
+    setAdding(true)
   }
 
   const tab = (name: View, label: string) => (
@@ -506,13 +718,200 @@ export default function App() {
     </a>
   )
 
+  const checkOffBar = (done: CheckOff & { key: number }) => (
+    <CheckOffBar
+      key={done.key}
+      checkOff={done}
+      busy={checkOffBusy}
+      error={checkOffError}
+      onUndo={() => answerCheckOff('undo')}
+      onPull={() => answerCheckOff('pull')}
+      onClose={closeCheckOff}
+    />
+  )
+
+  // The pages. On a phone, Today, Week and Projects sit side by side in the Pager's strip, all rendered;
+  // otherwise only the one shown renders. On a phone Settings lies over the strip, which stays on the page it
+  // was opened from, so swiping Settings away shows that page under it.
+  const pagerView = phone ? (isPagerView(view) ? view : settingsFrom) : null
+  const pager = pagerView !== null
+  const projectsPage = (
+    <ProjectsPage
+      week={weekStart}
+      timezone={state.status === 'ready' ? state.week.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone}
+      slotMin={state.status === 'ready' ? state.week.slot_min : null}
+      active={view === 'projects'}
+      waiting={waiting}
+      adding={addingProject}
+      onAdded={() => setAddingProject(false)}
+      onSaved={(week, from) => {
+        // A project change is a new plan: show it on the Week page to accept or discard.
+        setAddingProject(false)
+        showSaved(week, from)
+        show('week')
+      }}
+      resume={pageResume(['project'])}
+      onResumed={clearResume}
+      onSettings={() => show('settings')}
+      onCheckIn={(blockId, week) => openLink({ blockId, week })}
+      reload={reload}
+      onChecked={(week) => showSaved(week)}
+    />
+  )
+  const todayPage = (
+    <TodayPage
+      checkIns={checkIns}
+      reload={reload}
+      active={view === 'today'}
+      onSaved={() => {
+        // Any change can add or settle check-ins. A plan proposed here came from no dialog on the
+        // Week page, so it gets Discard, not Back to edit.
+        setDraft(null)
+        lastPending.current = null
+        refreshCheckIns()
+      }}
+      onShowWeek={() => show('week')}
+      onSettings={() => show('settings')}
+    />
+  )
+  const settingsPage = (
+    <RulesPage
+      week={weekStart}
+      backLabel={PAGE_NAMES[settingsFrom]}
+      onBack={() => show(settingsFrom)}
+      onChanged={(from) => {
+        // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
+        setDraft(from)
+        show('week')
+      }}
+      resume={pageResume(['frame', 'rule'])}
+      onResumed={clearResume}
+      account={account}
+      notifications={notifications}
+    />
+  )
+  const weekPage = (
+    <main className="content week-page">
+      <div className="title-row">
+        <div className="title-block">
+          <span className="eyebrow">
+            {proposal ? (showCurrent ? 'Your current plan' : `Previewing: ${proposal.summary}`) : 'Your week'}
+          </span>
+          <h1 className="page-title">{weekTitle(weekStart)}</h1>
+        </div>
+        {controls && <CompareControls {...controls} />}
+        <div className="week-nav">
+          <SettingsButton onClick={() => show('settings')} />
+          <button type="button" className="icon-button" onClick={() => go(-7)} aria-label="Previous week">
+            <Chevron direction="left" />
+          </button>
+          <button type="button" className="icon-button" onClick={() => go(7)} aria-label="Next week">
+            <Chevron direction="right" />
+          </button>
+        </div>
+      </div>
+
+      {pageProblem && <Banner {...pageProblem} onDismiss={() => setPageProblem(null)} />}
+      {info && <Banner {...info} tone="neutral" onDismiss={() => setInfo(null)} />}
+      {notice && state.status === 'ready' && (
+        <Banner title="Proposed change dropped" body={notice} onDismiss={() => setDismissedNotice(state.week)} />
+      )}
+      {state.status === 'ready' && (
+        <CheckInBanner
+          checkIns={checkIns}
+          timezone={state.week.timezone}
+          blocked={waiting ? 'Accept or Discard the proposed change first' : null}
+          onCheckIn={setCheckingIn}
+        />
+      )}
+      {state.status === 'loading' && <p className="loading">Loading...</p>}
+      {state.status === 'error' && <Banner {...state.problem} />}
+      {state.status === 'ready' && proposal && (
+        <ChangesCard
+          proposal={proposal}
+          changes={changes}
+          showProposal={!showCurrent}
+          selected={selected}
+          error={proposalError?.for === proposal.summary ? proposalError.message : null}
+          onSelect={(blockId) => {
+            selectChange(blockId)
+            setReveal((n) => n + 1)
+          }}
+          onShowWeek={goTo}
+        />
+      )}
+      {state.status === 'ready' && (
+        <>
+          <WeekGrid
+            week={shown ?? state.week}
+            focus={focus}
+            compare={compare}
+            onOpen={(block, opener) => setOpen({ kind: 'block', itemId: block.item_id, title: block.title, block, opener })}
+            onAdd={
+              waiting
+                ? undefined
+                : (date, minutes, lengthMin) => {
+                    setOpen(null)
+                    setAddStart(formAt(date, minutes, lengthMin, weekStart, today()))
+                    setAdding(true)
+                  }
+            }
+            onMove={
+              waiting
+                ? undefined
+                : (block, start) => {
+                    setOpen(null)
+                    return moveTo(block, start, state.week.timezone)
+                  }
+            }
+            moveBlocked={waiting ? 'Answer the new plan first (A or Esc)' : undefined}
+          />
+          {(shown ?? state.week).unscheduled.length > 0 && (
+            <section aria-labelledby="unscheduled-label">
+              <h2 id="unscheduled-label" className="section-label">
+                Unscheduled
+              </h2>
+              <ul className="list-card">
+                {(shown ?? state.week).unscheduled.map((item) => (
+                  <li key={item.id} className="list-row">
+                    <div className="row-text">
+                      <span className="row-title">{item.title}</span>
+                      {(item.estimate_min !== null || item.reason) && (
+                        <span className="row-sub">
+                          {item.estimate_min !== null && estimateLabel(item.estimate_min)}
+                          {item.estimate_min !== null && item.reason && ' · '}
+                          {item.reason && <span className="row-reason">{item.reason}</span>}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="more-button"
+                      aria-label={`More about ${item.title}`}
+                      aria-haspopup="dialog"
+                      onClick={(event) =>
+                        setOpen({ kind: 'unscheduled', itemId: item.id, title: item.title, item, opener: event.currentTarget })
+                      }
+                    >
+                      <Dots />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+    </main>
+  )
+
   return (
     <>
       <nav className="top-bar" aria-label="Main">
         {tab('today', 'Today')}
         {tab('week', 'Week')}
         {tab('projects', 'Projects')}
-        {tab('rules', 'Frames and rules')}
+        {tab('settings', 'Settings')}
         <div className="top-bar-actions">
           <button
             type="button"
@@ -547,53 +946,39 @@ export default function App() {
           )}
         </div>
       </nav>
+      {checkOff && !phone && checkOffBar(checkOff)}
+      {/* Phone layout: the check-off bar, the new-plan bar (on Week, while a plan waits) and the tab bar, fixed to the bottom. */}
+      <div className="phone-dock">
+        {checkOff && phone && checkOffBar(checkOff)}
+        {view === 'week' && controls && (
+          <ProposalBar
+            changes={changes}
+            selected={selected}
+            onPick={(blockId) => {
+              pickChange(blockId)
+              setReveal((n) => n + 1)
+            }}
+            onDeselect={() => setSelectedChange(null)}
+            controls={controls}
+          />
+        )}
+        <BottomBar
+          view={view}
+          settingsFrom={settingsFrom}
+          hrefFor={(name) => urlFor(name, weekStart)}
+          onShow={show}
+          onNew={newFromBar}
+          newBlocked={waiting ? 'Accept or Discard the proposed change first' : null}
+        />
+      </div>
+      <NotificationsBanner notifications={notifications} />
       <ShortcutsHelp />
 
-      {view === 'rules' && (
-        <RulesPage
-          week={weekStart}
-          onChanged={(from) => {
-            // The Week page loads the new plan; the dialog's form waits with it for Back to edit.
-            setDraft(from)
-            show('week')
-          }}
-          resume={pageResume(['frame', 'rule'])}
-          onResumed={clearResume}
-        />
-      )}
+      {view === 'settings' && (phone ? <SettingsSwipe onBack={() => show(settingsFrom)}>{settingsPage}</SettingsSwipe> : settingsPage)}
 
-      {view === 'projects' && (
-        <ProjectsPage
-          week={weekStart}
-          timezone={state.status === 'ready' ? state.week.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone}
-          waiting={waiting}
-          adding={addingProject}
-          onAdded={() => setAddingProject(false)}
-          onSaved={(week, from) => {
-            // A project change is a new plan: show it on the Week page to accept or discard.
-            setAddingProject(false)
-            showSaved(week, from)
-            show('week')
-          }}
-          resume={pageResume(['project'])}
-          onResumed={clearResume}
-        />
-      )}
+      {!pager && view === 'projects' && projectsPage}
 
-      {view === 'today' && (
-        <TodayPage
-          checkIns={checkIns}
-          reload={reload}
-          onSaved={() => {
-            // Any change can add or settle check-ins. A plan proposed here came from no dialog on the
-            // Week page, so it gets Discard, not Back to edit.
-            setDraft(null)
-            lastPending.current = null
-            refreshCheckIns()
-          }}
-          onShowWeek={() => show('week')}
-        />
-      )}
+      {!pager && view === 'today' && todayPage}
 
       {view === 'week' && adding && state.status === 'ready' && (
         <NewItemDialog
@@ -620,6 +1005,7 @@ export default function App() {
           weekStart={weekStart}
           frames={state.week.frames}
           slotMin={state.week.slot_min}
+          backLabel="Week"
           draft={resume?.kind === 'checkIn' ? resume : undefined}
           onClose={() => {
             setCheckingIn(null)
@@ -650,126 +1036,15 @@ export default function App() {
         />
       )}
 
-      {view === 'week' && (
-        <main className="content">
-          <div className="title-row">
-            <div className="title-block">
-              <span className="eyebrow">
-                {proposal ? (showCurrent ? 'Your current plan' : `Previewing: ${proposal.summary}`) : 'Your week'}
-              </span>
-              <h1 className="page-title">{weekTitle(weekStart)}</h1>
-            </div>
-            {proposal && (
-              <CompareControls
-                showProposal={!showCurrent}
-                answering={answering}
-                onShow={(showProposal) => setCurrentFor(showProposal ? null : proposal.summary)}
-                onAccept={() => answerProposal(true)}
-                backToEdit={draft !== null}
-                onDiscard={() => (draft ? backToEdit() : answerProposal(false))}
-              />
-            )}
-            <div className="week-nav">
-              <button type="button" className="icon-button" onClick={() => go(-7)} aria-label="Previous week">
-                <Chevron direction="left" />
-              </button>
-              <button type="button" className="icon-button" onClick={() => go(7)} aria-label="Next week">
-                <Chevron direction="right" />
-              </button>
-            </div>
-          </div>
-
-          {pageProblem && <Banner {...pageProblem} onDismiss={() => setPageProblem(null)} />}
-          {notice && state.status === 'ready' && (
-            <Banner title="Proposed change dropped" body={notice} onDismiss={() => setDismissedNotice(state.week)} />
-          )}
-          {state.status === 'ready' && (
-            <CheckInBanner
-              checkIns={checkIns}
-              timezone={state.week.timezone}
-              blocked={waiting ? 'Accept or Discard the proposed change first' : null}
-              onCheckIn={setCheckingIn}
-            />
-          )}
-          {state.status === 'loading' && <p className="loading">Loading...</p>}
-          {state.status === 'error' && <Banner {...state.problem} />}
-          {state.status === 'ready' && proposal && (
-            <ChangesCard
-              proposal={proposal}
-              changes={changes}
-              showProposal={!showCurrent}
-              selected={selected}
-              error={proposalError?.for === proposal.summary ? proposalError.message : null}
-              onSelect={(blockId) => {
-                selectChange(blockId)
-                setReveal((n) => n + 1)
-              }}
-              onShowWeek={goTo}
-            />
-          )}
-          {state.status === 'ready' && (
-            <>
-              <WeekGrid
-                week={shown ?? state.week}
-                focus={focus}
-                compare={compare}
-                onOpen={(block, opener) => setOpen({ kind: 'block', itemId: block.item_id, title: block.title, block, opener })}
-                onAdd={
-                  waiting
-                    ? undefined
-                    : (date, minutes, lengthMin) => {
-                        setOpen(null)
-                        setAddStart(formAt(date, minutes, lengthMin, weekStart, today()))
-                        setAdding(true)
-                      }
-                }
-                onMove={
-                  waiting
-                    ? undefined
-                    : (block, start) => {
-                        setOpen(null)
-                        return moveTo(block, start, state.week.timezone)
-                      }
-                }
-                moveBlocked={waiting ? 'Answer the new plan first (A or Esc)' : undefined}
-              />
-              {(shown ?? state.week).unscheduled.length > 0 && (
-                <section aria-labelledby="unscheduled-label">
-                  <h2 id="unscheduled-label" className="section-label">
-                    Unscheduled
-                  </h2>
-                  <ul className="list-card">
-                    {(shown ?? state.week).unscheduled.map((item) => (
-                      <li key={item.id} className="list-row">
-                        <div className="row-text">
-                          <span className="row-title">{item.title}</span>
-                          {(item.estimate_min !== null || item.reason) && (
-                            <span className="row-sub">
-                              {item.estimate_min !== null && estimateLabel(item.estimate_min)}
-                              {item.estimate_min !== null && item.reason && ' · '}
-                              {item.reason && <span className="row-reason">{item.reason}</span>}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          className="more-button"
-                          aria-label={`More about ${item.title}`}
-                          aria-haspopup="dialog"
-                          onClick={(event) =>
-                            setOpen({ kind: 'unscheduled', itemId: item.id, title: item.title, item, opener: event.currentTarget })
-                          }
-                        >
-                          <Dots />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-            </>
-          )}
-        </main>
+      {pagerView ? (
+        <Pager
+          view={pagerView}
+          show={show}
+          covered={view === 'settings'}
+          pages={{ today: todayPage, week: weekPage, projects: projectsPage }}
+        />
+      ) : (
+        view === 'week' && weekPage
       )}
 
       {view === 'week' && open && state.status === 'ready' && (
@@ -797,6 +1072,14 @@ export default function App() {
           onUnlock={(block) => {
             setOpen(null)
             changeBlock(() => unlockBlock(block.id, weekStart), `Couldn't unlock ${block.title}`)
+          }}
+          onMarkDone={(block) => {
+            setOpen(null)
+            changeBlock(() => answerCheckIn(block.id, { answer: 'yes' }, weekStart), `Couldn't mark ${block.title} done`)
+          }}
+          onUncheck={(block) => {
+            setOpen(null)
+            changeBlock(() => uncheckBlock(block.id, weekStart), `Couldn't uncheck ${block.title}`)
           }}
           onClose={closePopover}
         />
@@ -830,9 +1113,10 @@ function describe(error: unknown, weekStart: DateString): Problem {
   return { title: "Can't reach the planner", body: 'Start it with uv run mycal-api in solver/.' }
 }
 
-function Banner({ title, body, onDismiss }: Problem & { onDismiss?: () => void }) {
+/** A page banner: orange (attention) when something needs you, neutral when it's only a note. */
+function Banner({ title, body, onDismiss, tone = 'attention' }: Problem & { onDismiss?: () => void; tone?: 'attention' | 'neutral' }) {
   return (
-    <div className="banner" role="status">
+    <div className={tone === 'neutral' ? 'banner neutral' : 'banner'} role="status">
       <div>
         <p className="banner-title">{title}</p>
         <p className="banner-body">{body}</p>

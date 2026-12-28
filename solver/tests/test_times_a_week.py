@@ -1,10 +1,13 @@
 """"N times a week" items with fewer days left than sessions get one session per day left (Milestone 7)."""
 
+import pytest
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 from mycal import Block, BlockStatus, FlexPreset, Item, OnMiss, SolverSettings, WorkFrame, store
 from mycal.planner import effective_item, plan_weeks, shortfalls
+
+pytestmark = pytest.mark.usefixtures("conn")
 
 LA = "America/Los_Angeles"
 ZONE = ZoneInfo(LA)
@@ -52,7 +55,7 @@ def test_created_on_tuesday_it_gets_a_session_on_each_day_left() -> None:
 
 def test_the_week_is_planned_instead_of_failing() -> None:
     item = workout()
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SETTINGS)
     store.put_work_frame(conn, DAYTIME)
     store.put_item(conn, item)

@@ -26,6 +26,16 @@ export function CheckInBanner({
       <ul className="check-in-list">
         {checkIns.map((checkIn) => (
           <li key={checkIn.block_id} className="check-in-row">
+            {/* The whole row opens the check-in; the Check in button is the one keyboards and screen readers use. */}
+            <button
+              type="button"
+              className="card-hit"
+              aria-hidden="true"
+              tabIndex={-1}
+              disabled={blocked !== null}
+              title={blocked ?? undefined}
+              onClick={() => onCheckIn(checkIn)}
+            />
             <div className="row-text">
               <span className="row-title">{checkIn.title}</span>
               <span className="row-sub">
@@ -35,7 +45,7 @@ export function CheckInBanner({
             </div>
             <button
               type="button"
-              className="secondary-button"
+              className="secondary-button check-in-button"
               disabled={blocked !== null}
               title={blocked ?? undefined}
               onClick={() => onCheckIn(checkIn)}

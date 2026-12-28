@@ -1,12 +1,14 @@
 """Planning spans of weeks from the database, below the API."""
 
-import sqlite3
+import logging
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from mycal import FlexPreset, Item, ItemTemplate, Rule, Series, SolverSettings, WorkFrame, store
+from mycal import Block, BlockStatus, FlexPreset, Item, ItemTemplate, Rule, Series, SolverSettings, WorkFrame, planner, store
+from mycal.solve import STAGE_B, WORK_LIMIT
 from mycal.planner import (
     MAX_SPAN_WEEKS,
     create_occurrences,
@@ -15,7 +17,10 @@ from mycal.planner import (
     left_over_message,
     left_over_min,
     plan_weeks,
+    trim_locked,
 )
+
+pytestmark = pytest.mark.usefixtures("conn")
 
 LA = "America/Los_Angeles"
 W1, W2, W3, W4 = date(2026, 11, 16), date(2026, 11, 23), date(2026, 11, 30), date(2026, 12, 7)
@@ -28,7 +33,7 @@ def pacific(month: int, day: int, hour: int) -> datetime:
 
 def test_an_overfull_week_gets_a_partial_plan_and_lists_what_is_left_over() -> None:
     assert MAX_SPAN_WEEKS == 2
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Mornings", [0, 1, 2, 3, 4], time(9), time(10), LA))  # 5h a week
     # Two hours of work in one hour on Tue Nov 24: an hour is left over.
@@ -50,6 +55,29 @@ def test_an_overfull_week_gets_a_partial_plan_and_lists_what_is_left_over() -> N
     assert {i: m for i, (_, m) in left_over_min(conn, settings, W2, W3, NOW).items()} == {prep.id: 60}
     assert left_over(conn, settings, W2, NOW) == {prep.id: "1h won't fit on Tue"}
     assert left_over(conn, settings, W3, NOW) == {}
+
+
+def test_a_solver_fallback_is_logged_and_counted(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    conn = store.connect()
+    store.save_settings(conn, SolverSettings(LA))
+    store.put_work_frame(conn, WorkFrame("Mornings", [0, 1, 2, 3, 4], time(9), time(10), LA))
+    store.put_item(conn, Item("Read", FlexPreset.BEFORE_DEADLINE, estimate_min=60, deadline=pacific(11, 27, 17)))
+    settings = store.load_settings(conn)
+    assert settings is not None
+    real = planner.solve
+
+    def falls_back(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return replace(real(*args, **kwargs), fallback=WORK_LIMIT)
+
+    counted = planner.Fallbacks()
+    monkeypatch.setattr(planner, "solve", falls_back)
+    monkeypatch.setattr(planner, "fallbacks", counted)
+
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error.mycal.planner"):
+        plan_weeks(conn, settings, W2, W2, NOW)
+
+    assert counted.counts() == ({WORK_LIMIT: 1, STAGE_B: 0}, NOW)
+    assert "Solver fallback work_limit planning 2026-11-23 to 2026-11-23" in caplog.text
 
 
 def test_a_left_over_message_names_one_session_per_day() -> None:
@@ -80,7 +108,7 @@ def test_a_left_over_message_names_one_session_per_day() -> None:
 )
 def test_a_time_range_overrides_the_work_frames(item: Item, start: time, end: time) -> None:
     # Work frames end at 6pm, but the item's own range is used instead of them (PRD decision log, Nov 15).
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     store.put_item(conn, item)
@@ -99,7 +127,7 @@ def test_a_time_range_overrides_the_work_frames(item: Item, start: time, end: ti
 
 def test_a_fixed_event_across_a_span_edge_is_saved_whole() -> None:
     # Sun Nov 22, 11pm to Mon Nov 23, 1am: the span for week 1 ends at Sunday midnight.
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     start, end = pacific(11, 22, 23), pacific(11, 23, 1)
     late = Item("Late shift", FlexPreset.EXACT, preset_params={"start": start, "end": end})
@@ -133,8 +161,25 @@ def test_effective_item_rounds_lengths_to_the_slot_grid(slot: int, estimate: int
     assert (item.estimate_min, item.max_chunk_min) == (estimate, longest)  # the stored item never changes
 
 
+@pytest.mark.parametrize(
+    "shortest, longest, planned",
+    [
+        (20, 120, (30, 120)),  # shortest session up
+        (20, 20, (15, 15)),  # but never past the longest, which rounds down
+        (30, 50, (30, 45)),
+    ],
+)
+def test_effective_item_rounds_a_splittable_items_session_bounds(shortest: int, longest: int, planned: tuple[int, int]) -> None:
+    item = Item(
+        "Essay", FlexPreset.DAY, preset_params={"day": date(2026, 11, 17)},
+        estimate_min=180, max_chunk_min=longest, min_chunk_min=shortest,
+    )
+    rounded = effective_item(item, [], [], SolverSettings(LA), NOW)
+    assert (rounded.min_chunk_min, rounded.max_chunk_min) == planned
+
+
 def test_a_stored_estimate_off_the_grid_keeps_its_value_after_planning() -> None:
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     item = Item("Read", FlexPreset.DAY, preset_params={"day": date(2026, 11, 17)}, estimate_min=20)
@@ -150,9 +195,9 @@ def test_a_stored_estimate_off_the_grid_keeps_its_value_after_planning() -> None
 # Series occurrences (Milestone 6)
 
 
-def series_db() -> tuple[sqlite3.Connection, Series, Series]:
+def series_db() -> tuple[store.Connection, Series, Series]:
     """A Tue/Thu lecture and a Gym "3 times a week" (one occurrence per week, on Monday), both from Nov 2."""
-    conn = store.connect(":memory:")
+    conn = store.connect()
     store.save_settings(conn, SolverSettings(LA))
     store.put_work_frame(conn, WorkFrame("Weekdays", [0, 1, 2, 3, 4], time(9), time(18), LA))
     lecture = Series(
@@ -174,7 +219,7 @@ def series_db() -> tuple[sqlite3.Connection, Series, Series]:
     return conn, lecture, gym
 
 
-def occurrences(conn: sqlite3.Connection) -> list[tuple[str, date]]:
+def occurrences(conn: store.Connection) -> list[tuple[str, date]]:
     return sorted((i.title, i.occurrence_date) for i in store.list_items(conn) if i.occurrence_date)
 
 
@@ -233,3 +278,54 @@ def test_skipped_dates_and_the_end_date_are_respected() -> None:
     create_occurrences(conn, store.load_settings(conn), W1, W2, NOW)
 
     assert [d for t, d in occurrences(conn) if t == "Lecture"] == [date(2026, 11, 17), date(2026, 11, 24)]
+
+
+# Cutting locked sessions back to a lower estimate (trim_locked)
+
+
+def at(hour: int, minute: int = 0) -> datetime:
+    """Nov 18, 2026 at a local time, as UTC."""
+    return datetime(2026, 11, 18, hour, minute, tzinfo=ZoneInfo(LA)).astimezone(UTC)
+
+
+def report(estimate: int) -> Item:
+    return Item("Report", FlexPreset.BEFORE_DEADLINE, estimate_min=estimate, deadline=pacific(11, 20, 17))
+
+
+def test_a_lower_estimate_cuts_the_extra_off_a_locked_session() -> None:
+    item = report(120)  # was 2h 15m after "+15 min"
+    session = Block(item.id, at(14), at(16, 15), locked=True)
+
+    shortened, removed = trim_locked(item, [session], NOW, 15)
+
+    assert ([(b.id, b.start, b.end, b.locked) for b in shortened], removed) == ([(session.id, at(14), at(16), True)], [])
+
+
+def test_nothing_is_cut_while_the_estimate_still_covers_the_locked_sessions() -> None:
+    item = report(180)  # a locked 2h 15m and more work for the planner to place
+    assert trim_locked(item, [Block(item.id, at(14), at(16, 15), locked=True)], NOW, 15) == ([], [])
+
+
+def test_the_latest_locked_session_goes_first_and_whole() -> None:
+    item = report(60)
+    early = Block(item.id, at(9), at(10), locked=True)
+    late = Block(item.id, at(14), at(15), locked=True)
+
+    assert trim_locked(item, [late, early], NOW, 15) == ([], [late.id])
+
+
+def test_a_running_session_is_not_cut_back_before_the_next_slot() -> None:
+    item = report(30)
+    session = Block(item.id, at(14), at(16), locked=True)  # 2h, running since 2pm
+
+    shortened, removed = trim_locked(item, [session], at(14, 50), 15)
+
+    assert ([b.end for b in shortened], removed) == ([at(15)], [])  # not before 3pm, the next slot after now
+
+
+def test_finished_and_unlocked_sessions_are_never_cut() -> None:
+    item = report(30)
+    done = Block(item.id, at(9), at(10), status=BlockStatus.DONE, actual_min=60)
+    planned = Block(item.id, at(14), at(15))  # the planner's own: it moves or drops it itself
+
+    assert trim_locked(item, [done, planned], NOW, 15) == ([], [])

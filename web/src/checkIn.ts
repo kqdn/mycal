@@ -14,7 +14,7 @@ export type Answer = CheckInRequest['answer']
  */
 export type CheckInTarget = Pick<
   CheckIn,
-  'block_id' | 'title' | 'start' | 'end' | 'fixed' | 'status' | 'done_min' | 'on_miss' | 'choices'
+  'block_id' | 'title' | 'start' | 'end' | 'fixed' | 'status' | 'done_min' | 'on_miss' | 'choices' | 'subtask'
 > & { missed_action?: MissedAction | null }
 
 export const ANSWERS: { value: Answer; label: string }[] = [
@@ -51,7 +51,13 @@ export function targetFromBlock(block: Block): CheckInTarget {
     missed_action: block.missed_action,
     on_miss: block.on_miss,
     choices: block.fixed ? ['catch_up', 'skip'] : ['reschedule', 'catch_up', 'skip'],
+    subtask: Boolean(block.project_id),
   }
+}
+
+/** Whether the check-in offers "Finished the whole subtask" (Part B): a subtask's session not answered yet. */
+export function canFinishSubtask(target: CheckInTarget): boolean {
+  return Boolean(target.subtask) && target.status === 'planned'
 }
 
 /** A fresh form: the earlier answer and its choice for the missed time, if any, else the item's own policy. */
@@ -69,6 +75,20 @@ export function lengthMin(target: Pick<CheckInTarget, 'start' | 'end'>): number 
   return Math.round((Date.parse(target.end) - Date.parse(target.start)) / 60_000)
 }
 
+/**
+ * The form after a change, the one way both layouts (desktop's dialog, the phone's full screen) change it.
+ * Picking another answer keeps what was typed for the others: checkInRequest only sends what the answer uses.
+ */
+export function updateCheckIn(form: CheckInForm, patch: Partial<CheckInForm>): CheckInForm {
+  return { ...form, ...patch }
+}
+
+/** The phone's confirm button: "Save anyway" after a fewer-sessions question, else what it does. */
+export function confirmLabel(form: CheckInForm, question: boolean): string {
+  if (question) return 'Save anyway'
+  return asksAction(form) && form.action === 'catch_up' ? 'Confirm and plan catch-up' : 'Confirm'
+}
+
 /** Whether the form asks what happens to the missed time: for Partly and No. */
 export const asksAction = (form: CheckInForm) => form.answer === 'partly' || form.answer === 'no'
 
@@ -79,7 +99,7 @@ export function validateCheckIn(form: CheckInForm, target: CheckInTarget): Check
     const done = parseDuration(form.done)
     const length = lengthMin(target)
     if (done === null || done >= length) {
-      errors.done = `Use a length shorter than the session's ${estimateLabel(length)}, like 30m.`
+      errors.done = `Pick a length longer than 0 min and shorter than the session's ${estimateLabel(length)}.`
     }
   }
   if (asksAction(form) && form.action === null) errors.action = 'Pick what happens to the time you missed.'
@@ -120,6 +140,17 @@ export function awaitsCheckIn(block: Pick<Block, 'checkable' | 'status' | 'end'>
 export function canExtend(block: Pick<Block, 'deleted' | 'status' | 'start' | 'end' | 'checkable'>, now: string): boolean {
   const open = block.checkable || Date.parse(now) < Date.parse(block.end)
   return !block.deleted && block.status === 'planned' && open
+}
+
+/**
+ * Whether Delete offers "This session": flexible work with other sessions (the server's deletes_alone), and this
+ * one has no answer yet, by the same rule as "+15 min".
+ */
+export function canDeleteSession(
+  block: Pick<Block, 'deletes_alone' | 'deleted' | 'status' | 'start' | 'end' | 'checkable'>,
+  now: string,
+): boolean {
+  return block.deletes_alone && canExtend(block, now)
 }
 
 /** The "+15 min" button's label for the slot setting: "+15 min", "+30 min", "+1h". */

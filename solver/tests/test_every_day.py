@@ -11,6 +11,8 @@ from mycal.demo import parse_week
 from mycal.planner import effective_item, left_over, plan_weeks, remaining_min, week_horizon
 from mycal.presets import compile_windows
 
+pytestmark = pytest.mark.usefixtures("conn")
+
 LA = "America/Los_Angeles"
 ZONE = ZoneInfo(LA)
 W1, W2 = date(2026, 11, 16), date(2026, 11, 23)  # Mondays
@@ -36,7 +38,7 @@ def piano(weekdays: list[int] = WEEKDAYS, session: int = 30, **params: object) -
 
 
 def database(frame: WorkFrame, item: Item, engine: str = "cp_sat") -> tuple[object, SolverSettings]:
-    conn = store.connect(":memory:")
+    conn = store.connect()
     settings = SolverSettings(LA, engine=engine)  # type: ignore[arg-type]
     store.save_settings(conn, settings)
     store.put_work_frame(conn, frame)

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from mycal import Block, BlockStatus, Constraint, FlexPreset, Item, OnMiss, SolveResult, SolverSettings, Window, solve
-from mycal.problem import covered_min, is_kept, session_min
+from mycal.problem import covered_min, is_kept, session_bounds, session_min
 
 LA = "America/Los_Angeles"
 SETTINGS = SolverSettings(timezone=LA)
@@ -89,9 +89,18 @@ def assert_valid(result: SolveResult, items: list[Item], blocks: list[Block], se
 
     for item in items:
         mine = [b for b in result.blocks if b.item_id == item.id]
+        # Work of mine already done (out of order) doesn't hold a dependency back; planned blocks do.
+        mine_planned = [b for b in mine if b.status is BlockStatus.PLANNED]
         for dep_id in item.depends_on:
             for dep_block in (b for b in result.blocks if b.item_id == dep_id):
-                assert all(dep_block.end <= b.start for b in mine), "dependency violated"
+                assert all(dep_block.end <= b.start for b in mine_planned), "dependency violated"
+        if item.splittable and item.estimate_min is not None:
+            left = item.estimate_min - sum(covered_min(b) for b in kept if b.item_id == item.id)
+            if left > 0:
+                shortest, longest = session_bounds(item, -(-left // settings.slot_min), settings.slot_min)
+                for b in mine:
+                    if b.id not in kept_ids:
+                        assert shortest <= (b.end - b.start) // slot <= longest, "session outside its length bounds"
         if item.one_block_per_day:
             days = [b.start.astimezone(zone).date() for b in mine if b.id not in kept_ids or session_min(b) > 0]
             assert len(days) == len(set(days)), "two blocks on one day"
@@ -162,6 +171,57 @@ def test_uneven_work_splits_evenly_by_slots() -> None:
     code = task("Write code", 300, [window(16, 9, 17)], max_chunk_min=120)
     lengths = sorted((b.end - b.start) // timedelta(minutes=1) for b in run([code]).blocks)
     assert lengths == [90, 105, 105]
+
+
+def minutes_of(blocks: list[Block]) -> list[int]:
+    return sorted((b.end - b.start) // timedelta(minutes=1) for b in blocks)
+
+
+def test_a_splittable_item_is_placed_within_its_session_bounds() -> None:
+    essay = task("Essay", 180, [window(16, 9, 17), window(17, 9, 17)], max_chunk_min=120, min_chunk_min=30)
+    result = run([essay])
+    assert result.feasible
+    assert sum(minutes_of(result.blocks)) == 180  # assert_valid checks each length is within 30m to 2h
+
+
+def test_a_splittable_item_with_less_work_than_its_shortest_session_gets_one_short_session() -> None:
+    essay = task("Essay", 15, [window(16, 9, 17)], max_chunk_min=120, min_chunk_min=30)
+    assert minutes_of(run([essay]).blocks) == [15]
+
+
+def test_work_no_split_can_hold_gives_way_on_the_shortest_session() -> None:
+    # 90m in sessions of exactly 1h can't be done: it becomes two 45m sessions.
+    essay = task("Essay", 90, [window(16, 9, 17)], max_chunk_min=60, min_chunk_min=60)
+    assert minutes_of(run([essay]).blocks) == [45, 45]
+
+
+def test_a_partial_plan_never_cuts_a_session_below_its_shortest() -> None:
+    # Monday has an hour; Tuesday's 15 minutes are too short for a 30m session.
+    essay = task("Essay", 120, [window(16, 9, 10), window(17, 9, 9.25)], max_chunk_min=120, min_chunk_min=30)
+    result = run([essay])
+    assert minutes_of(placed_for(result, essay)) == [60]
+    assert unplaced_of(result, [essay]) == {"Essay": 60}
+
+
+def test_work_done_out_of_order_does_not_hold_back_what_it_depends_on() -> None:
+    # B depends on A, but a session of B is already done on Monday morning. A's work still has its
+    # place on Monday afternoon: done work doesn't have to come after its prerequisites.
+    a = task("A", 60, [window(16, 13, 15)])
+    b = task("B", 120, [window(16, 9, 17)], depends_on=[a.id])
+    done = Block(b.id, at(16, 9), at(16, 10), status=BlockStatus.DONE, actual_min=60)
+    result = run([a, b], [done])
+    assert result.feasible
+    [a_block] = placed_for(result, a, [done])
+    [b_block] = placed_for(result, b, [done])
+    assert a_block.end <= b_block.start  # the rest of B still comes after A
+
+
+def test_a_locked_session_of_the_dependent_still_holds_back_what_it_depends_on() -> None:
+    a = task("A", 60, [window(16, 13, 15)])
+    b = task("B", 60, [window(16, 9, 17)], depends_on=[a.id])
+    locked = Block(b.id, at(16, 12), at(16, 13), locked=True)
+    result = run([a, b], [locked])
+    assert unplaced_of(result, [a, b]) == {"A": 60}
 
 
 def test_one_block_per_day_spreads_sessions() -> None:
@@ -334,7 +394,7 @@ def test_slot_size_is_a_setting() -> None:
 
 
 def test_item_without_estimate_fills_its_window() -> None:
-    lecture = task("CS 70 lecture", None, [window(17, 11, 12.5)])
+    lecture = task("Algorithms lecture", None, [window(17, 11, 12.5)])
     [block] = run([lecture]).blocks
     assert (block.start, block.end) == (at(17, 11), at(17, 12, 30))
 

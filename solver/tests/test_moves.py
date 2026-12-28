@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,6 +13,8 @@ from fastapi.testclient import TestClient
 from mycal import api, store
 from mycal.importer import import_week
 
+pytestmark = pytest.mark.usefixtures("conn")
+
 EXAMPLE = Path(__file__).parent.parent / "examples" / "week.toml"
 WEEK = "2026-11-16"
 BEFORE_THE_WEEK = datetime(2026, 11, 15, 12, tzinfo=UTC)
@@ -19,23 +22,18 @@ LA = ZoneInfo("America/Los_Angeles")
 
 
 @pytest.fixture
-def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = tmp_path / "mycal.db"
-    monkeypatch.setenv(store.DB_ENV, str(path))
+def db(conn: store.Connection, monkeypatch: pytest.MonkeyPatch) -> store.Connection:
     monkeypatch.setattr(api, "now", lambda: BEFORE_THE_WEEK)
-    import_week(EXAMPLE, path)
-    conn = store.connect(path)
+    import_week(EXAMPLE)
+    conn = store.connect()
     for series in store.list_series(conn):  # keep later weeks empty, as in the API tests
         store.put_series(conn, replace(series, end_date=date(2026, 11, 22)))
-    conn.close()
-    return path
+    return conn
 
 
 @pytest.fixture
-def client(db: Path) -> Iterator[TestClient]:
-    api._drop_proposal()  # the proposal lives in the module, so no test sees another's
-    yield TestClient(app=api.app)
-    api._drop_proposal()
+def client(db: store.Connection) -> Iterator[TestClient]:
+    yield TestClient(app=api.app)  # the proposal lives in each test's own transaction
 
 
 def at(day: int, hour: int, minute: int = 0) -> str:
@@ -244,6 +242,51 @@ def test_more_time_may_run_into_a_fixed_event(client: TestClient, monkeypatch: p
     assert [b["id"], dentist["id"]] in response.json()["overlaps"]
 
 
+def test_lowering_the_estimate_again_takes_the_extra_time_back(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    week = get(client)
+    # A session alone for its item, so the lower estimate can only come out of it.
+    b = next(
+        b for b in week["blocks"]
+        if not b["fixed"] and free_after(week, b) and sum(o["item_id"] == b["item_id"] for o in week["blocks"]) == 1
+    )
+    local_end = ends(b).astimezone(LA)
+    event = {"week_start": WEEK, "title": "Dentist", "preset": "exact", "day": local_end.date().isoformat(),
+             "start_time": local_end.strftime("%H:%M"), "end_time": (local_end + timedelta(minutes=30)).strftime("%H:%M")}
+    assert client.post("/api/items", json=event).status_code == 201
+    running(monkeypatch, b)
+    assert extend(client, b["id"]).status_code == 200  # runs 15 minutes into the dentist
+    form = client.get(f"/api/items/{b['item_id']}").json()
+
+    response = client.put(
+        f"/api/items/{b['item_id']}", params={"week": WEEK}, json=form | {"estimate_min": form["estimate_min"] - 15, "propose": True}
+    )
+
+    assert response.status_code == 200, response.text
+    shown = response.json()["proposal"] or response.json()
+    trimmed = next(o for o in shown["blocks"] if o["id"] == b["id"])
+    assert (ends(trimmed), trimmed["locked"]) == (ends(b), True)  # back where it ended, still placed by hand
+    assert not any(b["id"] in pair for pair in shown["overlaps"])
+
+
+def _block_out(start_hour: int, end_hour: int, status: str = "planned", deleted: bool = False) -> api.BlockOut:
+    day = datetime(2026, 11, 18, tzinfo=UTC)
+    return api.BlockOut(
+        id=uuid4(), item_id=uuid4(), title="Lecture", start=day + timedelta(hours=start_hour),
+        end=day + timedelta(hours=end_hour), fixed=True, session=1, sessions=1, placed_min=0,
+        estimate_min=None, editable=True, status=status, deleted=deleted,
+    )
+
+
+def test_only_planned_blocks_are_flagged_as_overlapping() -> None:
+    a, b = _block_out(17, 19), _block_out(18, 20)
+    assert api._overlaps([a, b]) == [(a.id, b.id)]  # two events still ahead: a double booking
+
+    # Anything already checked in, or a kept session of a deleted item, is history, not a clash.
+    for status in ("done", "partial", "missed", "unanswered"):
+        assert api._overlaps([_block_out(17, 19, status), _block_out(18, 20)]) == [], status
+    assert api._overlaps([_block_out(17, 19, deleted=True), _block_out(18, 20)]) == []
+
+
 def test_a_session_without_check_ins_gets_more_time_only_while_it_runs(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -264,13 +307,12 @@ def test_a_session_that_has_not_started_gets_more_time_too(client: TestClient) -
     assert (ends(longer) - ends(b), longer["locked"]) == (timedelta(minutes=15), True)
 
 
-def test_more_time_with_a_bigger_slot_adds_one_slot(client: TestClient, db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    conn = store.connect(db)
+def test_more_time_with_a_bigger_slot_adds_one_slot(client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = store.connect()
     settings = store.load_settings(conn)
     assert settings is not None
     store.save_settings(conn, replace(settings, slot_min=30))
     store.clear_plans(conn)
-    conn.close()
     week = get(client)
     b = next(b for b in week["blocks"] if not b["fixed"] and free_after(week, b))
     running(monkeypatch, b)
@@ -353,10 +395,10 @@ def test_this_and_following_to_another_weekday(client: TestClient) -> None:
     assert office_starts(client, WEEK) == ["Wed 18 08:00", "Fri 20 08:00"]
 
 
-def test_a_hand_edited_date_after_the_split_keeps_its_own_time(client: TestClient, db: Path) -> None:
+def test_a_hand_edited_date_after_the_split_keeps_its_own_time(client: TestClient, db: store.Connection) -> None:
     series = add_office(client)
     client.get("/api/weeks/2026-11-23")  # creates the occurrences of that week
-    items = store.list_items(store.connect(db))
+    items = store.list_items(store.connect())
     item = next(i for i in items if i.title == "Office hours" and i.occurrence_date == date(2026, 11, 27))
     form = client.get(f"/api/items/{item.id}").json() | {"start_time": "15:00", "end_time": "16:00"}  # Fri Nov 27 only
     assert client.put(f"/api/items/{item.id}", params={"week": WEEK}, json=form).status_code == 200
@@ -411,3 +453,117 @@ def test_a_series_change_leaves_a_started_occurrence_whose_new_time_has_passed(
     split(client, series, "2026-11-17", start_time="06:00", end_time="07:00")  # earlier today: nothing to move to
 
     assert office_starts(client, WEEK) == ["Tue 17 08:00", "Fri 20 06:00"]
+
+
+# "This session": deleting one session of an item with others
+
+
+def delete_session(client: TestClient, block_id: str, propose: bool = True):
+    return client.delete(f"/api/blocks/{block_id}", params={"week": WEEK, "propose": propose})
+
+
+def gym(week: dict) -> list[dict]:
+    return sorted((b for b in week["blocks"] if b["title"] == "Gym"), key=starts)
+
+
+def test_this_session_takes_one_session_off_its_week(client: TestClient, db: store.Connection) -> None:
+    week = get(client)
+    first, *rest = gym(week)
+    assert len(rest) == 2 and all(b["deletes_alone"] for b in [first, *rest])
+
+    response = delete_session(client, first["id"])
+
+    assert response.status_code == 200, response.text
+    if response.json()["proposal"] is not None:  # held only when another session had to move
+        assert response.json()["proposal"]["summary"] == "Delete a session of Gym"
+        assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    else:
+        assert [b["id"] for b in gym(response.json())] == [b["id"] for b in rest]
+    assert len(gym(get(client))) == 2
+    assert client.get(f"/api/items/{first['item_id']}").json()["estimate_min"] == 120
+    assert store.hand_edited(db, UUID(first["item_id"]))  # a series edit leaves this week alone
+
+
+def test_a_dragged_session_can_still_be_deleted_alone(client: TestClient) -> None:
+    first = gym(get(client))[0]
+    moved = move(client, first["id"], (starts(first) - timedelta(hours=2)).isoformat())
+    assert moved.status_code == 200, moved.text
+    assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    dragged = next(b for b in gym(get(client)) if b["id"] == first["id"])
+    assert dragged["locked"] and dragged["deletes_alone"]
+
+    response = delete_session(client, first["id"])
+
+    assert response.status_code == 200, response.text
+    if response.json()["proposal"] is not None:
+        assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    assert len(gym(get(client))) == 2
+
+
+def test_this_session_saves_right_away_when_nothing_else_moves(client: TestClient) -> None:
+    first, *rest = gym(get(client))
+
+    response = delete_session(client, rest[-1]["id"])  # the last one: nothing waits on it
+
+    assert response.status_code == 200, response.text
+    assert response.json()["proposal"] is None
+    assert [(b["id"], b["start"]) for b in gym(response.json())] == [(b["id"], b["start"]) for b in [first, *rest[:-1]]]
+
+
+def with_check_ins(db: store.Connection, item_id: str) -> None:
+    item = store.get_item(db, UUID(item_id))
+    assert item is not None
+    store.put_item(db, replace(item, checkable=True))
+
+
+def test_a_session_waiting_for_its_check_in_can_be_deleted(
+    client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = gym(get(client))[0]
+    with_check_ins(db, first["item_id"])
+    monkeypatch.setattr(api, "now", lambda: ends(first) + timedelta(minutes=5))
+    assert first["id"] in [c["block_id"] for c in client.get("/api/check-ins").json()]
+
+    response = delete_session(client, first["id"], propose=False)
+
+    assert response.status_code == 200, response.text
+    assert first["id"] not in [b["id"] for b in response.json()["blocks"]]
+    assert first["id"] not in [c["block_id"] for c in client.get("/api/check-ins").json()]
+
+
+def test_this_session_on_every_day_work_takes_its_day_off(client: TestClient) -> None:
+    week = get(client)
+    piano = block(week, "Practice piano", 18)  # Wednesday's
+    days = [starts(b).astimezone(LA).day for b in week["blocks"] if b["title"] == "Practice piano"]
+    assert days == [16, 17, 18, 19, 20] and piano["deletes_alone"]
+
+    response = delete_session(client, piano["id"])
+
+    assert response.status_code == 200, response.text
+    if response.json()["proposal"] is not None:
+        assert client.post("/api/proposal/accept", params={"week": WEEK}).status_code == 200
+    after = get(client)
+    assert [starts(b).astimezone(LA).day for b in after["blocks"] if b["title"] == "Practice piano"] == [16, 17, 19, 20]
+    assert client.get(f"/api/items/{piano['item_id']}").json()["weekdays"] == [0, 1, 3, 4]
+
+
+def test_this_session_is_refused_for_a_fixed_event_or_a_lone_session(client: TestClient) -> None:
+    week = get(client)
+    lecture = block(week, "Algorithms lecture")
+    single = next(b for b in week["blocks"] if not b["fixed"] and b["sessions"] == 1)
+    for b in (lecture, single):
+        assert not b["deletes_alone"]
+        assert delete_session(client, b["id"]).status_code == 422, b["title"]
+
+
+def test_this_session_is_refused_once_it_is_over_or_answered(
+    client: TestClient, db: store.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = gym(get(client))[0]
+    monkeypatch.setattr(api, "now", lambda: ends(first) + timedelta(minutes=5))
+    assert delete_session(client, first["id"]).status_code == 422  # no check-ins, so it's over
+
+    with_check_ins(db, first["item_id"])
+    answer = client.post(f"/api/blocks/{first['id']}/check-in", params={"week": WEEK}, json={"answer": "yes"})
+    assert answer.status_code == 200, answer.text
+    assert delete_session(client, first["id"]).status_code == 422

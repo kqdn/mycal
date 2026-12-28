@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import { answerCheckIn, loadWeek, peekWeek, WeekError, type Block, type CheckIn, type Week } from './api'
 import { CheckInBanner } from './CheckInBanner'
 import { CheckInDialog } from './CheckInDialog'
-import { targetFromBlock, type CheckInTarget } from './checkIn'
-import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, todayIn, type RowState } from './today'
-import { mondayOf, time12, today, toLocal, type DateString } from './time'
+import { canCheckIn, targetFromBlock, type CheckInTarget } from './checkIn'
+import { PlacedByYou } from './icons'
+import { SettingsButton } from './SettingsButton'
+import { blocksOn, dayProgress, dayTitle, NOT_YET, rowState, rowSub, sessionsAhead, todayIn, type RowState } from './today'
+import { addDays, mondayOf, time12, today, toLocal, weekdayShort, type DateString } from './time'
 
 type Loaded = { for: DateString } & ({ status: 'ready'; week: Week } | { status: 'error'; message: string })
 
@@ -18,13 +20,17 @@ const WAITING = 'Accept or Discard the new plan on the Week page first'
 export function TodayPage({
   checkIns,
   reload,
+  active = true,
   onSaved,
   onShowWeek,
+  onSettings,
 }: {
   checkIns: CheckIn[]
   reload: number // bumped when the server changed something on its own, so the week loads again
+  active?: boolean // shown (the phone's pager keeps it mounted off screen); coming back loads the week again
   onSaved: () => void // a change was saved: check-ins may have changed
   onShowWeek: () => void
+  onSettings: () => void // the phone layout's gear
 }) {
   const weekStart = mondayOf(today())
   const [loaded, setLoaded] = useState<Loaded>()
@@ -32,6 +38,20 @@ export function TodayPage({
   const [marking, setMarking] = useState<Set<string>>(new Set())
   const [problem, setProblem] = useState<{ title: string; body: string } | null>(null)
   const [checkingIn, setCheckingIn] = useState<CheckInTarget | null>(null)
+  // Next week too, for Coming up (Part B); bumping `ahead` loads it again after a check-off.
+  const nextStart = addDays(weekStart, 7)
+  const [nextWeek, setNextWeek] = useState<Week | null>(null)
+  const [ahead, setAhead] = useState(0)
+
+  useEffect(() => {
+    let current = true
+    loadWeek(nextStart)
+      .then((week) => current && setNextWeek(week))
+      .catch(() => current && setNextWeek(null)) // Coming up just shows this week's
+    return () => {
+      current = false
+    }
+  }, [nextStart, reload, active, ahead])
 
   // The clock moves on, so a fixed event's circle opens once it starts.
   useEffect(() => {
@@ -50,7 +70,7 @@ export function TodayPage({
     return () => {
       current = false
     }
-  }, [weekStart, reload])
+  }, [weekStart, reload, active])
 
   const inMemory = peekWeek(weekStart)
   const week = inMemory ?? (loaded?.for === weekStart && loaded.status === 'ready' ? loaded.week : null)
@@ -59,9 +79,11 @@ export function TodayPage({
   const blocks = week ? blocksOn(week.blocks, date, week.timezone) : []
   const progress = dayProgress(blocks)
   const blocked = week?.proposal ? WAITING : null
+  const coming = week ? sessionsAhead([...week.blocks, ...(nextWeek?.blocks ?? [])], date, week.timezone) : []
 
   function saved(next: Week) {
     setLoaded({ for: weekStart, status: 'ready', week: next })
+    setAhead((n) => n + 1) // a check-off can change next week too
     onSaved()
   }
 
@@ -91,6 +113,7 @@ export function TodayPage({
           <span className="eyebrow">Today</span>
           <h1 className="page-title">{dayTitle(date)}</h1>
         </div>
+        <SettingsButton onClick={onSettings} />
       </div>
 
       <div className="today-column">
@@ -164,6 +187,7 @@ export function TodayPage({
                       state={rowState(block, now)}
                       busy={marking.has(block.id)}
                       blocked={blocked}
+                      now={now}
                       onDone={() => markDone(block)}
                       onChange={() => setCheckingIn(targetFromBlock(block))}
                     />
@@ -171,6 +195,26 @@ export function TodayPage({
                 </ol>
               )}
             </section>
+
+            {coming.length > 0 && (
+              <section aria-labelledby="coming-label">
+                <h2 id="coming-label" className="section-label">
+                  Coming up
+                </h2>
+                <ol className="today-list">
+                  {coming.map((block) => (
+                    <AheadRow
+                      key={block.id}
+                      block={block}
+                      timezone={week.timezone}
+                      busy={marking.has(block.id)}
+                      blocked={blocked}
+                      onDone={() => markDone(block)}
+                    />
+                  ))}
+                </ol>
+              </section>
+            )}
           </>
         )}
       </div>
@@ -183,6 +227,7 @@ export function TodayPage({
           weekStart={weekStart}
           frames={week.frames}
           slotMin={week.slot_min}
+          backLabel="Today"
           onClose={() => setCheckingIn(null)}
           onSaved={saved}
         />
@@ -197,21 +242,25 @@ function TodayRow({
   state,
   busy,
   blocked,
+  now,
   onDone,
   onChange,
 }: {
   block: Block
   timezone: string
   state: RowState
+  now: string // UTC ISO
   busy: boolean
   blocked: string | null
   onDone: () => void
-  onChange: () => void
+  onChange: () => void // open the check-in for this block (or change its answer)
 }) {
   const start = toLocal(block.start, timezone).minutes
   const end = toLocal(block.end, timezone).minutes
   const finished = state === 'done' || state === 'partial'
   const kind = finished ? 'done' : state === 'missed' ? 'missed' : block.fixed ? 'fixed' : 'placed'
+  // Tapping anywhere on the card opens the check-in (or Change answer): once it has started, as in the Week popover.
+  const opens = state !== 'none' && state !== 'notYet' && canCheckIn(block, now)
   return (
     <li className="today-row">
       <div className="today-time">
@@ -219,10 +268,25 @@ function TodayRow({
         <span className="today-end">{time12(end)}</span>
       </div>
       <div className={`today-block ${kind}`}>
+        {opens && (
+          <button
+            type="button"
+            className="card-hit"
+            // An answered card's circle already says Change answer, so this one stays out of the tab order.
+            aria-label={state === 'open' ? `Check in ${block.title}` : undefined}
+            aria-hidden={state === 'open' ? undefined : true}
+            tabIndex={state === 'open' ? undefined : -1}
+            title={blocked ?? undefined}
+            disabled={blocked !== null}
+            onClick={onChange}
+          />
+        )}
         <div className="row-text">
           <span className="today-title">{block.title}</span>
           <span className="today-sub">{rowSub(block)}</span>
         </div>
+        {/* Moved by hand: the planner leaves it where it is (Unlock on the Week page hands it back). */}
+        {block.locked && kind === 'placed' && <PlacedByYou />}
         {state === 'open' || state === 'notYet' ? (
           <button
             type="button"
@@ -246,6 +310,48 @@ function TodayRow({
             {state === 'missed' ? <span className="check-missed" aria-hidden="true" /> : <Check />}
           </button>
         ) : null}
+      </div>
+    </li>
+  )
+}
+
+/** A session on a later day that can be checked off now (Part B): its day and start, then as on Today. */
+function AheadRow({
+  block,
+  timezone,
+  busy,
+  blocked,
+  onDone,
+}: {
+  block: Block
+  timezone: string
+  busy: boolean
+  blocked: string | null
+  onDone: () => void
+}) {
+  const start = toLocal(block.start, timezone)
+  return (
+    <li className="today-row">
+      <div className="today-time">
+        <span className="today-start">{weekdayShort(start.date)}</span>
+        <span className="today-end">{time12(start.minutes)}</span>
+      </div>
+      <div className="today-block placed">
+        <div className="row-text">
+          <span className="today-title">{block.title}</span>
+          <span className="today-sub">{rowSub(block)}</span>
+        </div>
+        {block.locked && <PlacedByYou />}
+        <button
+          type="button"
+          className="check-circle"
+          aria-label={`Mark ${block.title} done`}
+          title={blocked ?? 'Done already: mark it done now'}
+          disabled={busy || blocked !== null}
+          onClick={onDone}
+        >
+          <span className="check-ring" aria-hidden="true" />
+        </button>
       </div>
     </li>
   )

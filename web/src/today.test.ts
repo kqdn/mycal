@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Block } from './api'
-import { blocksOn, dayProgress, dayTitle, rowState, rowSub, todayIn } from './today'
+import { blocksOn, dayProgress, dayTitle, rowState, rowSub, sessionsAhead, todayIn } from './today'
 
 const LA = 'America/Los_Angeles'
 
@@ -25,11 +25,23 @@ function block(changes: Partial<Block>): Block {
     history: false,
     kept: 0,
     deleted: false,
+    deletes_alone: false,
     locked: false,
     on_miss: 'reschedule',
     ...changes,
   }
 }
+
+describe('coming up', () => {
+  it('lists sessions on later days that can be checked off now, in order, each once', () => {
+    const thu = block({ id: 'thu', finishable: true, start: '2026-11-19T22:00:00Z', end: '2026-11-19T23:00:00Z' })
+    const wed = block({ id: 'wed', finishable: true, start: '2026-11-18T17:00:00Z', end: '2026-11-18T18:00:00Z' })
+    const today = block({ id: 'today', finishable: true }) // Tue: already on Today's schedule
+    const fixed = block({ id: 'fixed', finishable: false, start: '2026-11-19T17:00:00Z' })
+    const done = block({ id: 'done', finishable: true, status: 'done', start: '2026-11-20T17:00:00Z' })
+    expect(sessionsAhead([thu, wed, today, fixed, done, thu], '2026-11-17', LA).map((b) => b.id)).toEqual(['wed', 'thu'])
+  })
+})
 
 describe("today's date", () => {
   it("is the planner's local date, not UTC's", () => {

@@ -5,7 +5,9 @@ import {
   dueLine,
   keepLine,
   kindLine,
+  occurrenceChoice,
   popoverPosition,
+  sessionNumber,
   skipLine,
   unscheduledLine,
   weekAfterDelete,
@@ -35,6 +37,7 @@ function block(changes: Partial<Block>): Block {
     history: false,
     kept: 0,
     deleted: false,
+    deletes_alone: false,
     locked: false,
     on_miss: 'reschedule',
     ...changes,
@@ -78,8 +81,23 @@ describe('kindLine', () => {
     )
   })
 
+  it('gives a missed block no session number', () => {
+    expect(sessionNumber({ session: 2, sessions: 3 })).toBe('2 of 3')
+    expect(sessionNumber({ session: 0, sessions: 3 })).toBe('')
+    expect(sessionNumber({ session: 1, sessions: 1 })).toBe('')
+    expect(kindLine(block({ session: 0, sessions: 2, placed_min: 120, estimate_min: 120 }), BEFORE)).toBe(
+      'Placed by the solver · 2h in all',
+    )
+  })
+
   it('says how much is placed even for one session when work is waiting', () => {
     expect(kindLine(block({ placed_min: 60, estimate_min: 55 * 60 }), BEFORE)).toBe('Placed by the solver · 1h of 55h placed')
+  })
+
+  it('says a session checked off early was done early, not placed or started', () => {
+    const early = block({ early: true, status: 'done', start: '2026-11-16T09:00:00Z', end: '2026-11-16T10:00:00Z' })
+    expect(kindLine(early, '2026-11-16T12:00:00Z')).toBe('Done early')
+    expect(kindLine({ ...early, early: false }, '2026-11-16T12:00:00Z')).toBe('Placed by the solver')
   })
 
   it('marks a block that already started', () => {
@@ -100,6 +118,11 @@ describe('dueLine and skipLine', () => {
   it('names the date an occurrence skips', () => {
     expect(skipLine('2026-11-27')).toBe('This skips only Fri, Nov 27')
     expect(skipLine(null)).toBe('This skips only this date')
+  })
+
+  it('names the whole occurrence beside "This session": the week for an N times a week series', () => {
+    expect(occurrenceChoice(true, '2026-11-16')).toEqual({ label: 'This week', line: 'This week skips the week of Mon, Nov 16' })
+    expect(occurrenceChoice(false, '2026-11-27')).toEqual({ label: 'This date', line: 'This date skips only Fri, Nov 27' })
   })
 })
 

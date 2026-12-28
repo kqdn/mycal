@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).parent.parent / "src" / "mycal"
-CALLERS = {"api", "checkins", "demo", "importer", "planner", "projects", "store"}
+CALLERS = {"api", "checkins", "demo", "importer", "job", "migrate", "planner", "projects", "store"}
 CORE = sorted(p for p in PACKAGE.glob("*.py") if p.stem not in CALLERS and p.stem != "__init__")
 
 

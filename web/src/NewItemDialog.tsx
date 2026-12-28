@@ -25,7 +25,8 @@ import {
   type ItemRequest,
   type Preset,
 } from './itemForm'
-import { fieldProps } from './fieldProps'
+import { fieldProps, pickerProps } from './fieldProps'
+import { ClockPicker, DurationPicker } from './TimePicker'
 import {
   bringBack,
   chooseRepeat,
@@ -258,15 +259,13 @@ export function NewItemDialog({ weekStart, timezone, frames, slotMin, editing, s
                     <label htmlFor="item-estimate" className="field-label">
                       Estimate
                     </label>
-                    <input
+                    <DurationPicker
                       id="item-estimate"
-                      {...fieldProps('estimate', shown)}
-                      className={shown('estimate') ? 'text-input invalid' : 'text-input'}
-                      placeholder="1h 30m"
+                      {...pickerProps('estimate', shown)}
+                      step={slotMin}
                       value={form.estimate}
-                      onChange={(e) => update({ estimate: e.target.value })}
+                      onChange={(estimate) => update({ estimate })}
                       onBlur={() => touch('estimate')}
-                      autoComplete="off"
                     />
                     <FieldError field="estimate" message={shown('estimate')} />
                     <PlannedAs text={plannedHint(form.estimate, slotMin, 'up')} />
@@ -275,21 +274,19 @@ export function NewItemDialog({ weekStart, timezone, frames, slotMin, editing, s
                     <label htmlFor="item-longest" className="field-label">
                       Longest session
                     </label>
-                    <input
+                    <DurationPicker
                       id="item-longest"
-                      {...fieldProps('longestSession', shown)}
-                      className={shown('longestSession') ? 'text-input invalid' : 'text-input'}
-                      placeholder="No limit"
+                      {...pickerProps('longestSession', shown)}
+                      step={slotMin}
                       value={form.longestSession}
-                      onChange={(e) => update({ longestSession: e.target.value })}
+                      onChange={(longestSession) => update({ longestSession })}
                       onBlur={() => touch('longestSession')}
-                      autoComplete="off"
                     />
                     <FieldError field="longestSession" message={shown('longestSession')} />
                     <PlannedAs text={plannedHint(form.longestSession, slotMin, 'down')} />
                   </div>
                 </div>
-                <p className="hint">Longer work is split into sessions up to this length.</p>
+                <p className="hint">Longer work is split into sessions up to this length. 0 h 0 min is no limit.</p>
               </div>
             )}
 
@@ -298,15 +295,14 @@ export function NewItemDialog({ weekStart, timezone, frames, slotMin, editing, s
                 <label htmlFor="item-each-day" className="field-label">
                   Each day
                 </label>
-                <input
+                <DurationPicker
                   id="item-each-day"
-                  {...fieldProps('eachDay', shown)}
-                  className={shown('eachDay') ? 'text-input invalid' : 'text-input'}
-                  placeholder="30m"
+                  {...pickerProps('eachDay', shown)}
+                  step={slotMin}
+                  maxHours={24}
                   value={form.eachDay}
-                  onChange={(e) => update({ eachDay: e.target.value })}
+                  onChange={(eachDay) => update({ eachDay })}
                   onBlur={() => touch('eachDay')}
-                  autoComplete="off"
                 />
                 <FieldError field="eachDay" message={shown('eachDay')} />
                 <PlannedAs text={plannedHint(form.eachDay, slotMin, 'up')} />
@@ -406,24 +402,24 @@ function PresetPanel({ form, weekStart, context, update, touch, shown, repeating
         {optional && <span className="optional"> (optional)</span>}
       </span>
       <div className="time-pair" role="group" aria-labelledby="item-times-label">
-        <input
-          type="time"
-          aria-label="Start time"
-          {...fieldProps('times', shown)}
-          className={shown('times') ? 'time-input invalid' : 'time-input'}
+        <ClockPicker
+          label="Start time"
+          {...pickerProps('times', shown)}
+          step={context.slotMin}
+          optional={optional}
           value={form.startTime}
-          onChange={(e) => update({ startTime: e.target.value })}
+          onChange={(startTime) => update({ startTime })}
           onBlur={() => touch('times')}
         />
         <span className="time-to">to</span>
-        <input
-          type="time"
-          aria-label="End time"
-          aria-invalid={shown('times') ? true : undefined}
-          aria-describedby={shown('times') ? 'times-error' : undefined}
-          className={shown('times') ? 'time-input invalid' : 'time-input'}
+        <ClockPicker
+          label="End time"
+          invalid={shown('times') !== undefined}
+          describedBy={shown('times') ? 'times-error' : undefined}
+          step={context.slotMin}
+          optional={optional}
           value={form.endTime}
-          onChange={(e) => update({ endTime: e.target.value })}
+          onChange={(endTime) => update({ endTime })}
           onBlur={() => touch('times')}
         />
       </div>
@@ -482,15 +478,14 @@ function PresetPanel({ form, weekStart, context, update, touch, shown, repeating
                 onBlur={() => touch('due')}
               />
             )}
-            <input
-              type="time"
-              aria-label="Due time"
-              data-field={repeating ? 'due' : undefined}
-              aria-invalid={shown('due') ? true : undefined}
-              aria-describedby={shown('due') ? 'due-error' : undefined}
-              className={shown('due') ? 'time-input invalid' : 'time-input'}
+            <ClockPicker
+              label="Due time"
+              field={repeating ? 'due' : undefined}
+              invalid={shown('due') !== undefined}
+              describedBy={shown('due') ? 'due-error' : undefined}
+              step={context.slotMin}
               value={form.dueTime}
-              onChange={(e) => update({ dueTime: e.target.value })}
+              onChange={(dueTime) => update({ dueTime })}
               onBlur={() => touch('due')}
             />
           </div>

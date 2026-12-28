@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { addFrame, deleteFrame, updateFrame, WeekError, type Week } from './api'
-import { fieldProps } from './fieldProps'
+import { fieldProps, pickerProps } from './fieldProps'
 import { FieldError, WeekdayPicker } from './fields'
+import { ClockPicker } from './TimePicker'
+import { FALLBACK_STEP_MIN } from './timeParts'
 import {
   emptyFrameForm,
   firstFrameError,
@@ -17,6 +19,7 @@ import type { DateString } from './time'
 
 interface Props {
   week: DateString // the week to return after a change (the one last viewed)
+  slotMin: number | null // the planner's slot size, the time pickers' minutes step; null before it loads
   editing?: FrameOut // set to edit or delete this frame
   draft?: FrameForm // the form as it was when its save came back as a new plan (Back to edit)
   onClose: () => void
@@ -27,7 +30,7 @@ interface Props {
 const CANT_REACH = "Can't reach the planner. Is uv run mycal-api running?"
 
 /** The New frame and Edit frame dialog (web/DESIGN.md, "Frames and rules"). Mounted while open. */
-export function FrameDialog({ week, editing, draft, onClose, onSaved, onDeleted }: Props) {
+export function FrameDialog({ week, slotMin, editing, draft, onClose, onSaved, onDeleted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -187,24 +190,22 @@ export function FrameDialog({ week, editing, draft, onClose, onSaved, onDeleted 
                 Time
               </span>
               <div className="time-pair" role="group" aria-labelledby="frame-times-label">
-                <input
-                  type="time"
-                  aria-label="Start time"
-                  {...fieldProps('times', shown)}
-                  className={shown('times') ? 'time-input invalid' : 'time-input'}
+                <ClockPicker
+                  label="Start time"
+                  {...pickerProps('times', shown)}
+                  step={slotMin ?? FALLBACK_STEP_MIN}
                   value={form.startTime}
-                  onChange={(e) => update({ startTime: e.target.value })}
+                  onChange={(startTime) => update({ startTime })}
                   onBlur={() => touch('times')}
                 />
                 <span className="time-to">to</span>
-                <input
-                  type="time"
-                  aria-label="End time"
-                  aria-invalid={shown('times') ? true : undefined}
-                  aria-describedby={shown('times') ? 'times-error' : undefined}
-                  className={shown('times') ? 'time-input invalid' : 'time-input'}
+                <ClockPicker
+                  label="End time"
+                  invalid={shown('times') !== undefined}
+                  describedBy={shown('times') ? 'times-error' : undefined}
+                  step={slotMin ?? FALLBACK_STEP_MIN}
                   value={form.endTime}
-                  onChange={(e) => update({ endTime: e.target.value })}
+                  onChange={(endTime) => update({ endTime })}
                   onBlur={() => touch('times')}
                 />
               </div>

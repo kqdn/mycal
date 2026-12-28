@@ -12,26 +12,26 @@ function press(key: string, changes: Partial<KeyPress> = {}): KeyPress {
 }
 
 const WEEK: Where = { view: 'week', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
-const RULES: Where = { view: 'rules', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
-const TODAY: Where = { ...RULES, view: 'today' }
-const PROJECTS: Where = { ...RULES, view: 'projects' }
+const SETTINGS: Where = { view: 'settings', dialogOpen: false, popoverOpen: false, anyPopoverOpen: false, onBlock: false }
+const TODAY: Where = { ...SETTINGS, view: 'today' }
+const PROJECTS: Where = { ...SETTINGS, view: 'projects' }
 const POPOVER: Where = { ...WEEK, popoverOpen: true, anyPopoverOpen: true }
 
 const on = (key: string, where: Where = WEEK, changes: Partial<KeyPress> = {}) => shortcutFor(press(key, changes), where)
 
 describe('shortcutFor', () => {
   it('switches tabs with 1 to 4 from any page', () => {
-    expect(on('1', RULES)).toEqual({ type: 'tab', view: 'today' })
+    expect(on('1', SETTINGS)).toEqual({ type: 'tab', view: 'today' })
     expect(on('2', TODAY)).toEqual({ type: 'tab', view: 'week' })
     expect(on('3', WEEK)).toEqual({ type: 'tab', view: 'projects' })
-    expect(on('4', PROJECTS)).toEqual({ type: 'tab', view: 'rules' })
+    expect(on('4', PROJECTS)).toEqual({ type: 'tab', view: 'settings' })
   })
 
   it('adds a project with N on the Projects page', () => {
     expect(on('n', PROJECTS)).toEqual({ type: 'newProject' })
   })
 
-  it("keeps the Week and Frames and rules keys off the Today page", () => {
+  it("keeps the Week and Settings keys off the Today page", () => {
     expect([on('n', TODAY), on('k', TODAY), on('t', TODAY), on('f', TODAY), on('r', TODAY)]).toEqual(Array(5).fill(null))
   })
 
@@ -43,14 +43,14 @@ describe('shortcutFor', () => {
 
   it('accepts the new plan with A, on the week page only', () => {
     expect([on('a'), on('A')]).toEqual(Array(2).fill({ type: 'acceptPlan' }))
-    expect(on('a', RULES)).toBeNull()
+    expect(on('a', SETTINGS)).toBeNull()
     expect(on('a', POPOVER)).toBeNull()
     expect(on('a', WEEK, { target: element('INPUT', { type: 'text' }) })).toBeNull()
   })
 
   it('discards the new plan with Escape, unless a popover or dialog is open for it to close', () => {
     expect(on('Escape')).toEqual({ type: 'discardPlan' })
-    expect(on('Escape', RULES)).toBeNull()
+    expect(on('Escape', SETTINGS)).toBeNull()
     expect(on('Escape', POPOVER)).toBeNull()
     expect(on('Escape', { ...WEEK, anyPopoverOpen: true })).toBeNull() // the shortcuts list, or Move which?
     expect(on('Escape', { ...WEEK, dialogOpen: true })).toBeNull()
@@ -58,18 +58,18 @@ describe('shortcutFor', () => {
 
   it('switches between the current and new plan with S, on the week page only', () => {
     expect([on('s'), on('S')]).toEqual(Array(2).fill({ type: 'switchPlan' }))
-    expect(on('s', RULES)).toBeNull()
+    expect(on('s', SETTINGS)).toBeNull()
     expect(on('s', POPOVER)).toBeNull()
     expect(on('s', WEEK, { target: element('INPUT', { type: 'text' }) })).toBeNull() // just text in a field
   })
 
-  it('adds an item on the week page, and a frame or a rule on the Frames and rules page', () => {
+  it('adds an item on the week page, and a frame or a rule on the Settings page', () => {
     expect(on('n')).toEqual({ type: 'newItem' })
-    expect(on('n', RULES)).toBeNull()
-    expect(on('f', RULES)).toEqual({ type: 'newFrame' })
-    expect(on('r', RULES)).toEqual({ type: 'newRule' })
+    expect(on('n', SETTINGS)).toBeNull()
+    expect(on('f', SETTINGS)).toEqual({ type: 'newFrame' })
+    expect(on('r', SETTINGS)).toEqual({ type: 'newRule' })
     expect([on('f'), on('r')]).toEqual([null, null]) // never a surprise dialog on the week page
-    expect(on('ArrowLeft', RULES)).toBeNull()
+    expect(on('ArrowLeft', SETTINGS)).toBeNull()
   })
 
   it('works when a block has focus, since blocks are buttons', () => {
@@ -89,12 +89,12 @@ describe('shortcutFor', () => {
     expect(on('e', pointing)).toEqual({ type: 'edit' })
     expect([on('Delete', pointing), on('Backspace', pointing), on('D', pointing)]).toEqual(Array(3).fill({ type: 'delete' }))
     expect(on('j', pointing)).toEqual({ type: 'moveWeek', days: 7 }) // the other keys still work
-    expect(on('e', { ...RULES, onBlock: true })).toBeNull()
+    expect(on('e', { ...SETTINGS, onBlock: true })).toBeNull()
   })
 
   it('leaves keys held with Cmd, Ctrl or Alt to the browser', () => {
     expect(on('t', WEEK, { metaKey: true })).toBeNull() // Cmd+T is a new tab
-    expect(on('r', RULES, { ctrlKey: true })).toBeNull()
+    expect(on('r', SETTINGS, { ctrlKey: true })).toBeNull()
     expect(on('ArrowLeft', WEEK, { altKey: true })).toBeNull()
   })
 

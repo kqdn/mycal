@@ -13,7 +13,7 @@ slot it touches, rounded outward, away from other work.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -27,13 +27,26 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """One piece of an item's remaining work, to become one block."""
+    """One piece of an item's remaining work, to become one block.
+
+    A chunk of a splittable item is flexible (`min_size` set): it is one of
+    several candidate sessions, each placed or left out, with a size from
+    `min_size` to `size` slots. The item's placed sessions add up to its
+    total in Problem.split_totals. `candidates` are then the starts where
+    `min_size` fits. Other chunks have exactly `size` slots.
+    """
 
     item_id: UUID
     block_id: UUID
     size: int
     candidates: tuple[int, ...]
     previous_start: int | None = None
+    min_size: int | None = None
+    previous_size: int | None = None  # the old block's length in slots, when it had one
+
+    @property
+    def flexible(self) -> bool:
+        return self.min_size is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +59,18 @@ class SearchResult:
     A partial search always returns blocks, but only for the chunks it could
     place, some of them shorter than their chunk. Backtracking's status for
     it is PARTIAL.
+
+    `fallback` names a safety net the search had to use (see SolveResult).
     """
 
     blocks: list[Block] | None
     status: str
+    fallback: str | None = None
+
+
+# SearchResult.fallback and SolveResult.fallback values.
+WORK_LIMIT = "work_limit"
+STAGE_B = "stage_b"
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +140,8 @@ class Problem:
     daily_limits: list[DailyLimit] = field(default_factory=list)
     preferences: list[TimePreference] = field(default_factory=list)
     rests: list[RestBetween] = field(default_factory=list)
+    # Slots each splittable item's flexible chunks must add up to (its remaining work).
+    split_totals: dict[UUID, int] = field(default_factory=dict)
 
     @property
     def pinned(self) -> list[Block]:
@@ -231,13 +254,17 @@ def build_problem(
 
     chunks: list[Chunk] = []
     fixed: list[Block] = []
+    split_totals: dict[UUID, int] = {}
     for item in items:
         item_kept = [b for b in kept if b.item_id == item.id]
         item_old = [b for b in replaced if b.item_id == item.id]
         if item.estimate_min is None:
             fixed.extend(_fixed_event(item, item_kept, item_old))
-        else:
-            chunks.extend(_item_chunks(item, item_kept, item_old, settings.slot_min))
+            continue
+        mine = _item_chunks(item, item_kept, item_old, settings.slot_min)
+        if any(chunk.flexible for chunk in mine):
+            split_totals[item.id] = -(-work_left_min(item, item_kept) // settings.slot_min)
+        chunks.extend(mine)
 
     return Problem(
         settings,
@@ -249,6 +276,7 @@ def build_problem(
         daily_limits=daily_limits,
         preferences=preferences,
         rests=rests,
+        split_totals=split_totals,
     )
 
 
@@ -345,6 +373,10 @@ def _item_chunks(item: Item, kept: list[Block], old: list[Block], slot_min: int)
     if remaining <= 0:
         return []
     total_slots = -(-remaining // slot_min)
+    if item.splittable:
+        flexible = _flexible_chunks(item, total_slots, old, slot_min)
+        if flexible is not None:
+            return flexible
     sizes = split_slots(total_slots, item.max_chunk_min, slot_min)
 
     chunks = []
@@ -359,6 +391,93 @@ def _item_chunks(item: Item, kept: list[Block], old: list[Block], slot_min: int)
             )
         )
     return chunks
+
+
+# Candidate sessions per splittable item: the fewest that can hold its work, plus this many more for
+# fitting around a broken-up week. More candidates made a real week's re-plan about 4x slower.
+EXTRA_SPLIT_SESSIONS = 2
+
+
+def session_bounds(item: Item, total: int, slot_min: int) -> tuple[int, int]:
+    """A splittable item's shortest and longest session in slots, for `total` slots of work.
+
+    The longest rounds down and the shortest up, as in effective_item. When
+    no number of sessions within those bounds adds up to `total` (5 slots of
+    work with sessions of exactly 4, or less work than one shortest session),
+    the shortest gives way: to what the fewest sessions of at most the
+    longest leave each one when split evenly.
+    """
+    assert item.min_chunk_min is not None and item.max_chunk_min is not None
+    longest = max(1, item.max_chunk_min // slot_min)
+    shortest = min(-(-item.min_chunk_min // slot_min), longest)
+    fewest = -(-total // longest)
+    if fewest * shortest > total:
+        shortest = total // fewest
+    return shortest, longest
+
+
+def _flexible_chunks(item: Item, total: int, old: list[Block], slot_min: int) -> list[Chunk] | None:
+    """Candidate sessions of a splittable item, or None when its work can only be one session.
+
+    Each is placed or left out by the engine and sized between the session
+    bounds; together the placed ones hold `total` slots. Old blocks, in start
+    order, pass their id, start and length on to the candidates in order.
+    """
+    shortest, longest = session_bounds(item, total, slot_min)
+    count = min(total // shortest, -(-total // longest) + EXTRA_SPLIT_SESSIONS)
+    if count == 1:
+        return None  # one session of the whole work: an ordinary chunk
+    candidates = start_candidates(item, shortest, slot_min)
+    chunks = []
+    for k in range(count):
+        previous = old[k] if k < len(old) else None
+        chunks.append(
+            Chunk(
+                item_id=item.id,
+                block_id=previous.id if previous else uuid4(),
+                size=longest,
+                candidates=candidates,
+                previous_start=ceil_slot(previous.start, slot_min) if previous else None,
+                min_size=shortest,
+                previous_size=round((previous.end - previous.start) / timedelta(minutes=slot_min)) if previous else None,
+            )
+        )
+    return chunks
+
+
+def fixed_split(problem: Problem) -> Problem:
+    """The problem with each splittable item's candidate sessions replaced by its fewest near-equal sessions.
+
+    For engines that don't choose session lengths (backtracking). The fewest
+    sessions of at most the longest, split evenly, never fall below the
+    shortest session (see session_bounds), so the split is always allowed.
+    """
+    if not problem.split_totals:
+        return problem
+    slot_min = problem.settings.slot_min
+    chunks: list[Chunk] = []
+    done: set[UUID] = set()
+    for chunk in problem.chunks:
+        if not chunk.flexible:
+            chunks.append(chunk)
+            continue
+        if chunk.item_id in done:
+            continue
+        done.add(chunk.item_id)
+        item = problem.items[chunk.item_id]
+        mine = [c for c in problem.chunks if c.item_id == chunk.item_id]
+        sizes = split_slots(problem.split_totals[chunk.item_id], chunk.size * slot_min, slot_min)
+        for size, candidate in zip(sizes, mine):
+            chunks.append(
+                Chunk(
+                    item_id=item.id,
+                    block_id=candidate.block_id,
+                    size=size,
+                    candidates=start_candidates(item, size, slot_min),
+                    previous_start=candidate.previous_start,
+                )
+            )
+    return replace(problem, chunks=chunks, split_totals={})
 
 
 def _match_old_blocks(sizes: list[int], old: list[Block], slot_min: int) -> list[tuple[int, Block | None]]:
@@ -409,13 +528,16 @@ def split_slots(total: int, max_chunk_min: int | None, slot_min: int) -> list[in
     return [base + 1] * extra + [base] * (count - extra)
 
 
-def shrink_caps(item: Item, size: int, slot_min: int) -> dict[int, int]:
-    """For partial placement: each start slot inside a window, with the most slots (up to `size`) that fit from there.
+def shrink_caps(item: Item, size: int, slot_min: int, smallest: int | None = None) -> dict[int, int]:
+    """Each start slot inside a window, with the most slots (up to `size`) that fit from there.
 
-    A block keeps its start and shrinks from the end, so it may hold fewer
-    slots than its chunk when its window closes or the deadline comes first.
-    Kept blocks are not taken into account here; engines trim for them.
-    An item with `keep_length` only gets starts where the whole chunk fits.
+    For partial placement, a block keeps its start and shrinks from the end,
+    so it may hold fewer slots than its chunk when its window closes or the
+    deadline comes first. A splittable item's session uses it too: its length
+    is chosen, up to the cap. Kept blocks are not taken into account here;
+    engines trim for them. An item with `keep_length` only gets starts where
+    the whole chunk fits; with `smallest` (a splittable item's shortest
+    session), only starts where at least that much fits.
     """
     latest_end = floor_slot(item.deadline, slot_min) if item.deadline else None
     caps: dict[int, int] = {}
@@ -426,7 +548,9 @@ def shrink_caps(item: Item, size: int, slot_min: int) -> dict[int, int]:
             end = min(end, latest_end)
         for start in range(first, end):
             caps[start] = max(caps.get(start, 0), min(size, end - start))
-    if item.keep_length:
+    if smallest is not None:  # a splittable item's session: at least its shortest, whatever keep_length says
+        caps = {start: cap for start, cap in caps.items() if cap >= smallest}
+    elif item.keep_length:
         caps = {start: cap for start, cap in caps.items() if cap == size}
     return dict(sorted(caps.items()))
 

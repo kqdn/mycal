@@ -43,22 +43,25 @@ How blocks are passed to solve() for a span:
 
 from __future__ import annotations
 
-import sqlite3
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from threading import Lock
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from mycal import store
+from mycal.store import Connection
 from mycal.model import Block, BlockStatus, FlexPreset, Item, Window, WorkFrame
 from mycal.presets import compile_constraint, compile_windows, every_day_session
 from mycal.recurrence import expand_series
 from mycal.problem import ceil_slot, covered_min, floor_slot, session_min, slot_start
 from mycal.settings import SolverSettings
-from mycal.solve import SolveResult, solve
+from mycal.solve import STAGE_B, WORK_LIMIT, SolveResult, solve
 from mycal.windows import merge_windows, work_frame_windows
 
+log = logging.getLogger("uvicorn.error.mycal.planner")
 # The most weeks planned in one solve. Measured on five imported weeks with
 # work_limit 10: two weeks solves to OPTIMAL (5.5 deterministic units), three
 # or more hit the limit. See the PRD decision log.
@@ -90,7 +93,7 @@ def span_horizon(first: date, last: date, timezone: str) -> Horizon:
     return Horizon(start, end)
 
 
-def plan_weeks(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
+def plan_weeks(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
     """Plan every week in [first..last] in spans of at most MAX_SPAN_WEEKS, and store the plans.
 
     Work that doesn't fit is left without blocks (see left_over).
@@ -103,7 +106,7 @@ def plan_weeks(conn: sqlite3.Connection, settings: SolverSettings, first: date, 
         week = span_last + WEEK
 
 
-def create_occurrences(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
+def create_occurrences(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
     """Store the missing occurrences of every series in the weeks [first..last], skipping the past.
 
     An occurrence is created only if it still has a day from today on: its
@@ -145,7 +148,7 @@ class _Attempt:
     kept: list[Block]
 
 
-def _plan_span(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
+def _plan_span(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> None:
     """Plan one span with partial placement, store its blocks and mark its first week planned."""
     attempt = _solve_span(conn, settings, first, last, now)
     kept_ids = {b.id for b in attempt.kept}
@@ -153,7 +156,7 @@ def _plan_span(conn: sqlite3.Connection, settings: SolverSettings, first: date, 
     store.save_plan(conn, [b.id for b in attempt.current], placed, {first: True}, now)
 
 
-def _solve_span(conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> _Attempt:
+def _solve_span(conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime) -> _Attempt:
     """One solve of the span [first..last], deferring deadline items due after it. Saves nothing."""
     span = span_horizon(first, last, settings.timezone)
     # New blocks only go after now, rounded up to the slot grid.
@@ -183,7 +186,31 @@ def _solve_span(conn: sqlite3.Connection, settings: SolverSettings, first: date,
         result = solve(planned, kept + current, frames, constraints, settings)  # partial when not all fits
     except RuntimeError as error:  # the engine's "no arrangement within the work limit"
         raise PlannerTimeout(str(error)) from error
+    if result.fallback is not None:
+        fallbacks.add(result.fallback, now)
+        log.warning("Solver fallback %s planning %s to %s (status %s)", result.fallback, first, last, result.status)
     return _Attempt(result, current, kept)
+
+
+class Fallbacks:
+    """How many solves since the process started used each of solve()'s fallbacks, and when the last did. Thread-safe."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._counts: dict[str, int] = {WORK_LIMIT: 0, STAGE_B: 0}
+        self._last: datetime | None = None
+
+    def add(self, kind: str, now: datetime) -> None:
+        with self._lock:
+            self._counts[kind] = self._counts.get(kind, 0) + 1
+            self._last = now
+
+    def counts(self) -> tuple[dict[str, int], datetime | None]:
+        with self._lock:
+            return dict(self._counts), self._last
+
+
+fallbacks = Fallbacks()
 
 
 def _due_after(item: Item, moment: datetime) -> bool:
@@ -193,7 +220,7 @@ def _due_after(item: Item, moment: datetime) -> bool:
 # Which weeks to plan
 
 
-def span_for_view(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, now: datetime) -> tuple[date, date]:
+def span_for_view(conn: Connection, settings: SolverSettings, week_start: date, now: datetime) -> tuple[date, date]:
     """Viewing an unplanned week: it, through the latest deadline week of deadline items that can go in it (capped)."""
     week = week_horizon(week_start, settings.timezone)
     last = week_start
@@ -225,8 +252,8 @@ def effective_item(
 
     Lengths are stored as typed and rounded to the slot grid here, so the
     stored item never changes: estimate_min up, max_chunk_min down (at least
-    one slot), an every-day session up. 20m is planned as 30m, and a 20m
-    longest session as 15m.
+    one slot), min_chunk_min up (no further than max_chunk_min), an every-day
+    session up. 20m is planned as 30m, and a 20m longest session as 15m.
 
     "Every one of these days" items also get their work recomputed: what their kept
     sessions cover (done, partial, locked, or already started, which the
@@ -239,8 +266,15 @@ def effective_item(
     An "N times a week" item (any of these days, one block per day) that has
     more sessions left than days left in its week gets one session per day
     left (see Shortfall), instead of making its week unplannable.
+
+    A completed item (completed_at set, Part B) has exactly the work its kept
+    sessions cover, so none is left to place. It stays in the list, so a rule
+    or dependency naming it still finds it.
     """
     slot = settings.slot_min
+    if item.completed_at is not None and item.estimate_min is not None:
+        covered = sum(covered_min(b) for b in _kept_of(item, blocks, now, slot))
+        return replace(_on_grid(item, slot), estimate_min=covered)
     session = every_day_session(item.preset_params) if item.flex_preset is FlexPreset.DAYS else None
     if session is None:
         rounded = _on_grid(item, slot)
@@ -292,11 +326,20 @@ def shortfalls(
 
 
 def _on_grid(item: Item, slot_min: int) -> Item:
-    """The item with its stored lengths rounded to the slot grid (see effective_item)."""
+    """The item with its stored lengths rounded to the slot grid (see effective_item).
+
+    A splittable item's shortest session rounds up, but never past its longest
+    (20m to 20m on a 15m grid plans as 15m to 15m).
+    """
+    longest = None if item.max_chunk_min is None else planned_down(item.max_chunk_min, slot_min)
+    shortest = None
+    if item.min_chunk_min is not None and longest is not None:
+        shortest = min(planned_up(item.min_chunk_min, slot_min), longest)
     return replace(
         item,
         estimate_min=None if item.estimate_min is None else planned_up(item.estimate_min, slot_min),
-        max_chunk_min=None if item.max_chunk_min is None else planned_down(item.max_chunk_min, slot_min),
+        max_chunk_min=longest,
+        min_chunk_min=shortest,
     )
 
 
@@ -400,6 +443,45 @@ def remaining_min(item: Item, blocks: list[Block]) -> int:
     return max(0, item.estimate_min - placed_min(item, blocks))
 
 
+def trim_locked(item: Item, blocks: list[Block], now: datetime, slot_min: int) -> tuple[list[Block], list[UUID]]:
+    """Cut the item's locked sessions back to its estimate: (shortened blocks, ids of blocks to remove).
+
+    The planner keeps a locked session as it is, so when an estimate goes down below what the
+    item's kept sessions cover (say after "+15 min" and then the estimate lowered again), nothing
+    else would shorten it and it could keep running into a fixed event. The extra is taken from
+    locked sessions that are still planned, latest-ending first, from their end: a session that
+    hasn't started can go entirely, a running one can't end before the next slot from now, and
+    done, partly done or missed sessions are never touched. Only for items with an estimate that
+    the planner doesn't recompute (not fixed events or "every one of these days" items).
+    """
+    if item.estimate_min is None or item.flex_preset is FlexPreset.EXACT:
+        return [], []
+    if item.flex_preset is FlexPreset.DAYS and every_day_session(item.preset_params) is not None:
+        return [], []
+    covered = sum(covered_min(b) for b in _kept_of(item, blocks, now, slot_min))
+    extra = covered - planned_up(item.estimate_min, slot_min)
+    if extra <= 0:
+        return [], []
+    open_from = open_from_moment(now, slot_min)
+    locked = [b for b in blocks if b.item_id == item.id and b.status is BlockStatus.PLANNED and b.locked]
+    shortened: list[Block] = []
+    removed: list[UUID] = []
+    for block in sorted(locked, key=lambda b: (b.end, str(b.id)), reverse=True):
+        if extra <= 0:
+            break
+        earliest_end = block.start if block.start >= open_from else max(open_from, block.start + timedelta(minutes=slot_min))
+        room = (block.end - earliest_end) // timedelta(minutes=1)
+        if room <= 0:
+            continue
+        cut = min(room, extra)
+        extra -= cut
+        if block.end - timedelta(minutes=cut) <= block.start:
+            removed.append(block.id)
+        else:
+            shortened.append(replace(block, end=block.end - timedelta(minutes=cut)))
+    return shortened, removed
+
+
 def due_week(item: Item, timezone: str) -> date | None:
     """The week an item's work belongs to at the latest, or None if it has no such week."""
     params = item.preset_params
@@ -415,7 +497,7 @@ def due_week(item: Item, timezone: str) -> date | None:
 
 
 def left_over_min(
-    conn: sqlite3.Connection, settings: SolverSettings, first: date, last: date, now: datetime
+    conn: Connection, settings: SolverSettings, first: date, last: date, now: datetime
 ) -> dict[UUID, tuple[Item, int]]:
     """Items due in the weeks [first..last] with work that has no blocks, and how many minutes.
 
@@ -435,7 +517,7 @@ def left_over_min(
     return found
 
 
-def left_over(conn: sqlite3.Connection, settings: SolverSettings, week_start: date, now: datetime) -> dict[UUID, str]:
+def left_over(conn: Connection, settings: SolverSettings, week_start: date, now: datetime) -> dict[UUID, str]:
     """Items shown in this week's Unscheduled list because some of their work didn't fit, with the reason."""
     return {
         item_id: left_over_message(item, minutes, settings.timezone)

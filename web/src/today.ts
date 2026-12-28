@@ -28,6 +28,21 @@ export function blocksOn(blocks: Block[], date: DateString, timezone: string): B
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.title.localeCompare(b.title))
 }
 
+/**
+ * "Coming up" (Part B): sessions after `date` that can be checked off now (any session ahead of a subtask),
+ * from every week given, in start order, each once. Work is often finished before its session comes.
+ */
+export function sessionsAhead(blocks: Block[], date: DateString, timezone: string): Block[] {
+  const seen = new Set<string>()
+  return blocks
+    .filter((b) => {
+      if (seen.has(b.id) || !b.finishable || b.status !== 'planned' || toLocal(b.start, timezone).date <= date) return false
+      seen.add(b.id)
+      return true
+    })
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.title.localeCompare(b.title))
+}
+
 export interface DayProgress {
   done: number // checkable sessions done (partly done ones don't count)
   total: number // checkable sessions today

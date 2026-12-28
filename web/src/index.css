@@ -99,7 +99,13 @@ a.tab {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
+  color: var(--text); /* icons stroke in currentColor; unset, iOS Safari draws them in its system blue */
   cursor: pointer;
+}
+
+/* The gear (Settings) is grey like the bottom bar's icons; the week arrows and steppers stay --text. */
+.icon-button.settings-button {
+  color: var(--text-muted);
 }
 
 .loading {
@@ -131,6 +137,39 @@ a.tab {
   color: var(--attention-text);
 }
 
+/* A note, not a problem (DESIGN.md, Notifications: "Already checked in"): nothing needs you. */
+.banner.neutral {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.banner.neutral .banner-body {
+  color: var(--text-muted);
+}
+
+/* Notifications banner (DESIGN.md, Notifications): only in the installed app, while notifications are off. */
+
+.notifications-banner {
+  margin: 12px 16px 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.notifications-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 200px;
+  flex: 1;
+}
+
+.notifications-banner-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
 /* Check-ins waiting for an answer (DESIGN.md, Check-ins) */
 
 .check-in-banner {
@@ -152,8 +191,51 @@ a.tab {
   gap: 8px;
 }
 
+/* A card you can tap anywhere (a check-in row, a Today card): a clear button over the whole card, under its
+   own buttons (the circle, Check in), which sit above it. */
+.check-in-row,
+.today-block {
+  position: relative;
+}
+
+.card-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.card-hit:disabled {
+  cursor: default;
+}
+
+.check-in-row > button:not(.card-hit),
+.today-block > button:not(.card-hit) {
+  position: relative;
+  z-index: 2;
+}
+
+:is(.check-in-row, .today-block):has(> .card-hit:not(:disabled):active) {
+  opacity: 0.7;
+}
+
 .check-in-row + .check-in-row {
   border-top: 1px solid var(--attention-ring);
+}
+
+/* The title and time take the room left and wrap; the button keeps its size, so every row's matches. */
+.check-in-row .row-text {
+  flex: 1 1 auto;
+}
+
+.check-in-button {
+  flex: none;
+  align-self: center;
+  white-space: nowrap;
 }
 
 .check-in-session {
@@ -506,6 +588,11 @@ button.miss-tile:hover {
 
 .check-in-grace {
   text-align: center;
+}
+
+/* "Finished the whole subtask" (Part B): under the answers, a whole row. */
+.check-in-finish {
+  width: 100%;
 }
 
 .popover-check-in {
@@ -1151,6 +1238,31 @@ html:has(.item-dialog[open]) .week-body {
   text-align: center;
 }
 
+/* Time pickers (DESIGN.md, Time pickers): native selects side by side, which an iPhone opens as wheels. */
+.picker {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.picker-select {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-input);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px; /* 16px or more, or iOS zooms in on focus */
+}
+
+.clock-picker .picker-select {
+  padding: 0 8px;
+}
+
+.picker-select.invalid,
 .text-input.invalid,
 .time-input.invalid {
   border-color: var(--attention-strong);
@@ -1562,13 +1674,85 @@ kbd {
 }
 
 
-/* Frames and rules (DESIGN.md, Frames and rules) */
+/* Settings (DESIGN.md, Settings) */
 
 .rules-column {
   max-width: 720px;
   display: flex;
   flex-direction: column;
   gap: 32px;
+}
+
+/* Account (DESIGN.md, Signing in): one card, who is signed in, Sign out, then Delete account under a divider. */
+.account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.account-who {
+  font-size: 15px;
+  color: var(--text);
+  overflow-wrap: anywhere; /* a long email wraps instead of widening the card */
+}
+
+.account-who strong {
+  font-weight: 600;
+}
+
+.account-card .dialog-delete {
+  margin-top: 0;
+}
+
+.account-card .popover-confirm {
+  align-self: stretch;
+}
+
+/* The sign-in screen (DESIGN.md, Signing in): one centered card on the page background. */
+.sign-in {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: calc(24px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    calc(24px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+
+.sign-in-card {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.sign-in-line {
+  font-size: 15px;
+  color: var(--text-muted);
+}
+
+.sign-in-notice {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sign-in-button {
+  width: 100%;
+  margin-top: 8px;
+}
+
+/* "Frames and rules" and "Account": a group over sections, so a size up from the 13px section labels. */
+.settings-heading {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: -16px; /* 16px to its first section, inside the column's 32px gaps */
 }
 
 .section-header {
@@ -1878,6 +2062,14 @@ kbd {
   border-radius: 4px;
 }
 
+/* A project's bar: one gradient across the whole track, from attention (none done) to accent (all done).
+   The fill shows only the part up to how far along it is, so its right end is the color for that much:
+   orange near the start, green once it's nearly done. `--percent` (1 to 100) sizes the gradient to the track. */
+.progress-fill.graded {
+  background: linear-gradient(to right, var(--attention-strong), var(--accent));
+  background-size: calc(10000% / var(--percent, 100)) 100%;
+}
+
 .today-list {
   display: flex;
   flex-direction: column;
@@ -2161,6 +2353,137 @@ button.project-card:hover {
   flex-shrink: 0;
 }
 
+/* A subtask with a session to check in: a button over the whole row (circle included) opens it. */
+.subtask-row.openable {
+  position: relative;
+}
+
+.subtask-row.openable:hover {
+  background: var(--surface-sunken);
+}
+
+.row-cover {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.row-cover:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Part B: a subtask's circle marks it done as a whole, so it sits above the row's check-in cover. */
+.subtask-circle {
+  position: relative;
+  z-index: 1;
+  margin-left: -10px; /* the 44px tap area, with the ring where the plain ring was */
+  margin-right: -10px;
+}
+
+.subtask-log {
+  position: relative;
+  z-index: 1;
+  min-height: var(--tap);
+  font-size: 13px;
+}
+
+.log-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 4px;
+  padding-bottom: 12px;
+  background: var(--surface-sunken);
+}
+
+.log-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.log-label {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.log-input {
+  width: 8em;
+}
+
+/* The check-off bar (Part B): Undo for a few seconds, and the freed-time question until answered. A card
+   at the bottom center; on a phone it sits in the dock above the tab bar. */
+.check-off-bar {
+  display: grid;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  z-index: 30;
+  width: min(440px, calc(100vw - 32px));
+  transform: translateX(-50%);
+}
+
+.phone-dock .check-off-bar {
+  position: static;
+  width: auto;
+  margin: 0 8px 8px;
+  transform: none;
+}
+
+.check-off-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check-off-text {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.check-off-row .text-button {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.check-off-question {
+  display: grid;
+  gap: 8px;
+  padding-right: 8px;
+  padding-bottom: 4px;
+}
+
+.check-off-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A session placed by hand (Today, a project's subtasks): a muted lock before the circle or the hours. */
+.placed-lock {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+/* On Today the lock sits beside the circle, not halfway along the card. */
+.today-block .placed-lock {
+  margin-left: auto;
+}
+
 /* The subtask list in the project dialog */
 
 .subtask-editor {
@@ -2182,13 +2505,43 @@ button.project-card:hover {
   flex: 1;
 }
 
-.subtask-inputs .estimate-input {
-  flex: 0 0 76px;
+.subtask-inputs .picker {
+  flex: 0 0 184px;
 }
 
 .subtask-buttons {
   display: flex;
   flex-shrink: 0;
+}
+
+/* Under a subtask row: "Split into sessions" and "Set its own due date", each opening its fields in place. */
+.subtask-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  margin-top: 2px;
+}
+
+.subtask-options .text-button {
+  font-size: 13px;
+}
+
+.subtask-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.subtask-option .picker {
+  flex: 0 0 184px; /* as wide as the estimate's picker above */
+}
+
+.subtask-option-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .row-icon-button {
@@ -2200,6 +2553,7 @@ button.project-card:hover {
   border: none;
   border-radius: var(--radius-control);
   background: none;
+  color: var(--text); /* as .icon-button: unset, iOS Safari draws currentColor icons blue */
   cursor: pointer;
 }
 
@@ -2215,4 +2569,632 @@ button.project-card:hover {
 .add-subtask {
   align-self: flex-start;
   margin-top: 8px;
+}
+
+/* The bottom tab bar (DESIGN.md, Phone layout): only shown in the phone layout below. */
+
+.phone-dock {
+  display: none;
+}
+
+/* Desktop never shows the phone layout's extra pieces (the gear buttons, the Settings page's back link). */
+@media (min-width: 641px) {
+  .phone-only {
+    display: none;
+  }
+}
+
+/* A touch screen with no mouse has no keyboard shortcuts, so no "?" button (DESIGN.md, Keyboard shortcuts).
+   A press dims what's under the finger instead of Safari's grey tap box (turned off in tokens.css). */
+@media (hover: none) and (pointer: coarse) {
+  .help-button {
+    display: none;
+  }
+
+  :is(button, a):not(:disabled):not(.dragged):active {
+    opacity: 0.7;
+  }
+}
+
+/* Phone layout (web/DESIGN.md, "Phone layout") */
+
+@media (max-width: 640px) {
+  .desktop-only,
+  .top-bar {
+    display: none;
+  }
+
+  /* Room for the notch and status bar on top, the tab bar and home indicator below. The top is 32px,
+     not 20px: iOS blurs a band under the status bar, and anything in it reads as out of focus. */
+  .content {
+    padding: calc(32px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+      calc(96px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+
+  .notifications-banner {
+    margin: calc(24px + env(safe-area-inset-top)) 20px 0;
+  }
+
+  /* The gear stays at the right of the title row: a long title (a project's) wraps instead of pushing it
+     onto a line of its own. Week's plan controls, the one other thing that could crowd it, live in the dock. */
+  .title-row {
+    flex-wrap: nowrap;
+  }
+
+  .title-block {
+    min-width: 0;
+  }
+
+  .title-row > .icon-button,
+  .week-nav {
+    flex-shrink: 0;
+  }
+
+  /* Two time pickers side by side don't fit a phone's width ("0 min" gets cut), so they stack. */
+  .field-pair:has(.picker),
+  .time-pair:has(.clock-picker),
+  .time-pair:not(:has(.time-to)):has(.clock-picker) {
+    grid-template-columns: 1fr;
+  }
+
+  .time-pair:has(.clock-picker) .time-to {
+    margin: -2px 0;
+  }
+
+  /* The pager (Pager.tsx): Today, Week and Projects side by side, one screen each, in a native horizontal
+     scroller that snaps to each page, so iOS runs the swipe at the screen's full rate. `scroll-snap-stop`
+     keeps a hard flick from skipping a page. Each page scrolls up and down on its own. */
+  .pager {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .pager::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* A block being dragged on Week keeps the strip still, and so does an open dialog or popover: they sit
+     inside a page, so a sideways swipe on one (the check-in's swipe back) would otherwise scroll the strip. */
+  .pager:has(.block.dragged),
+  .pager:has(dialog[open]),
+  .pager:has(:popover-open) {
+    overflow-x: hidden;
+  }
+
+  /* Settings lies over the strip, under the tab bar, as a see-through native horizontal scroller: a gap, the
+     page, a gap, snapping to each, like the check-in screen. A swipe either way scrolls it off, showing the page
+     it was opened from (SettingsSwipe goes back there once a gap is reached). A frame or rule dialog open on it
+     holds it still: horizontal overscroll in the dialog would otherwise chain out to this scroller. */
+  .settings-swipe {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .settings-swipe::-webkit-scrollbar {
+    display: none;
+  }
+
+  .settings-swipe:has(dialog[open]) {
+    overflow-x: hidden;
+  }
+
+  .settings-gap,
+  .settings-screen {
+    flex: 0 0 100%;
+    min-width: 0;
+    height: 100%;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+
+  .settings-screen {
+    background: var(--bg);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .pager-slot {
+    flex: 0 0 100%;
+    min-width: 0;
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+
+  /* A project's page (after the prototype's phone Project screen): the due date and status under the title,
+     a full-width Edit project under the bar card, and each subtask its own card, like Today's. */
+  .project-due-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 6px;
+    color: var(--text-muted);
+    font-size: 15px;
+  }
+
+  .edit-project-wide {
+    width: 100%;
+  }
+
+  .subtask-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    background: none;
+    border: none;
+  }
+
+  .subtask-list .subtask-row {
+    min-height: 64px;
+    padding: 8px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-input);
+  }
+
+  .subtask-list .subtask-row.done {
+    background: var(--block-done-bg);
+    border-color: var(--block-done-border);
+  }
+
+  /* The notifications banner sits over the pager's top. */
+  .notifications-banner {
+    position: relative;
+    z-index: 21;
+  }
+
+  /* Swiping the check-in screen away shows the page under it as it is, not dimmed. */
+  .item-dialog.check-in-dialog::backdrop {
+    background: transparent;
+  }
+
+  /* Check-in: a full screen with answer cards (after the prototype's phone Check-in screen). The dialog is
+     a see-through native horizontal scroller: a gap, the screen, a gap, snapping to each. A swipe either way
+     scrolls the screen off (CheckInDialog closes it once a gap is reached), at the screen's full rate. */
+  .item-dialog.check-in-dialog {
+    display: flex;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .item-dialog.check-in-dialog::-webkit-scrollbar {
+    display: none;
+  }
+
+  .item-dialog.check-in-dialog.holding {
+    overflow-x: hidden;
+  }
+
+  .check-in-gap,
+  .item-dialog .check-in-screen {
+    flex: 0 0 100%;
+    min-width: 0;
+    height: 100%;
+    max-height: none;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+
+  .item-dialog .check-in-screen {
+    background: var(--bg);
+  }
+
+  .check-in-screen .dialog-body {
+    overscroll-behavior: auto contain; /* sideways swipes pass on to the dialog's scroller, to swipe it away */
+    padding: calc(16px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+      calc(24px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+
+  .check-in-screen-head {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .check-in-screen-head .back-link {
+    margin: 0 0 12px -6px;
+    font-size: 15px;
+  }
+
+  .check-in-screen-title {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  .check-in-screen-when {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+
+  .check-in-question {
+    margin: 8px 0 4px;
+    font-family: var(--font-display);
+    font-size: 20px;
+    font-weight: 600;
+  }
+
+  .answer-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .answer-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--surface);
+  }
+
+  .answer-card.selected {
+    border: 2px solid var(--text);
+    margin: -1px; /* the thicker border doesn't shift the card */
+  }
+
+  .answer-card-pick {
+    width: 100%;
+    min-height: var(--tap);
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+    border: none;
+    border-radius: var(--radius-card);
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .answer-radio {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    margin-top: 1px;
+    box-sizing: border-box;
+    border: 2px solid var(--checkbox-border);
+    border-radius: 50%;
+  }
+
+  .answer-card.selected .answer-radio {
+    border: 2px solid var(--text);
+    background: radial-gradient(circle, var(--text) 0 5px, transparent 5.5px);
+  }
+
+  .answer-card-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .answer-card-label {
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .answer-card-hint {
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+
+  .answer-card-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 0 16px 16px;
+  }
+
+  .check-in-confirm {
+    width: 100%;
+    min-height: 56px;
+    margin-top: 8px;
+    font-size: 17px;
+  }
+
+  .check-in-screen .check-in-grace {
+    text-align: center;
+  }
+
+  /* A subtask's title gets its own line; its estimate and buttons go under it. */
+  .subtask-inputs {
+    flex-wrap: wrap;
+  }
+
+  .subtask-inputs .text-input {
+    flex: 1 1 100%;
+  }
+
+  .subtask-inputs .picker {
+    flex: 1 1 0;
+  }
+
+  /* Week: all 7 days fit the screen, so the hours never scroll out of view. Blocks show only their
+     title, wrapped over the whole card; the time is in the details popover. */
+  .content.week-page {
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-left: max(12px, env(safe-area-inset-left));
+  }
+
+  .week-card {
+    --gutter: 34px;
+    --block-inset-left: 2px; /* overlapping blocks share the column from here (WeekGrid, across) */
+    --block-inset-right: 2px;
+  }
+
+  .week-inner {
+    min-width: 0;
+  }
+
+  .week-head {
+    min-height: 56px;
+  }
+
+  .day-head {
+    gap: 2px;
+    padding-top: 8px;
+  }
+
+  .day-weekday {
+    font-size: 11px;
+  }
+
+  .day-date {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+  }
+
+  .week-body {
+    /* The screen less the title row, the tab bar and the safe areas, with the 56px header inside. */
+    height: max(360px, calc(100dvh - 236px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  }
+
+  .hour-label {
+    right: 4px;
+    font-size: 10px;
+  }
+
+  .block,
+  .day-column .add-ghost,
+  .day-column .drag-ghost,
+  .other-spot {
+    left: 2px;
+    right: 2px;
+  }
+
+  .other-spot {
+    border-radius: 6px;
+  }
+
+  /* "Was here" wraps inside the outline instead of spilling out of a 46px column. */
+  .other-spot-label {
+    top: 2px;
+    right: 2px;
+    left: 2px;
+    padding: 0 2px;
+    font-size: 10px;
+    line-height: 12px;
+    text-align: center;
+  }
+
+  .block,
+  .block.one-line,
+  .block.title-only {
+    justify-content: flex-start;
+    padding: 2px 3px;
+    border-radius: 6px;
+  }
+
+  .block-title,
+  .block.title-only .block-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    hyphens: auto; /* "Algo-rithms" rather than "Algori thms" (index.html sets lang="en") */
+    text-overflow: clip;
+    font-size: 11px;
+    line-height: 13px;
+  }
+
+  .block-time,
+  .block-time-inline {
+    display: none;
+  }
+
+  .notifications-banner + .content,
+  .notifications-banner + * + .content {
+    padding-top: 16px;
+  }
+
+  /* The new-plan bar (on Week, while a plan waits) and the tab bar, fixed to the bottom together. */
+  .phone-dock {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    display: block;
+  }
+
+  .bottom-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 4px max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(8px, env(safe-area-inset-left));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  /* A dialog covers the page; the dock never floats over it or over the keyboard. */
+  html:has(dialog[open]) .phone-dock {
+    display: none;
+  }
+
+  /* While a new plan waits, its controls and a change stepper live in the dock, so they stay on screen
+     however far the grid scrolls; the title row and the changes card drop their copies. */
+  .title-row .compare-controls,
+  .changes-card .changes-hint,
+  .changes-card .change-tiles {
+    display: none;
+  }
+
+  .proposal-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    background: var(--attention-bg);
+    border-top: 1px solid var(--attention-border);
+  }
+
+  .proposal-step {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .proposal-step-text {
+    flex: 1;
+    min-width: 0;
+    min-height: var(--tap);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 2px 8px;
+    border: 1px solid var(--attention-border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .proposal-step-text[aria-pressed='true'] {
+    border: 2px solid var(--attention-strong);
+    padding: 1px 7px;
+  }
+
+  .proposal-step-count {
+    width: 100%;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .proposal-step-line {
+    width: 100%;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .proposal-step-empty {
+    margin: 0;
+    color: var(--attention-text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .proposal-bar .compare-controls {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr;
+    gap: 8px;
+    margin-left: 0;
+  }
+
+  .proposal-bar .compare-controls > button {
+    justify-content: center;
+    padding: 0 8px;
+  }
+
+  /* Room for the new-plan bar, so the last hours and the legend still scroll into view above it. */
+  html:has(.proposal-bar) .content.week-page {
+    padding-bottom: calc(220px + env(safe-area-inset-bottom));
+  }
+
+  /* The grid ends above the bar, so a change the stepper scrolls to isn't hidden under it. */
+  html:has(.proposal-bar) .week-body {
+    height: max(300px, calc(100dvh - 400px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  }
+
+  .bottom-tab {
+    min-height: 56px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 0;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .bottom-tab.active {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .bottom-tab:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* New: an accent circle with a white plus, the same 24px as the other icons. */
+  .bottom-new {
+    width: 22px;
+    height: 22px;
+    margin: 1px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: var(--accent-contrast);
+  }
+
+  .bottom-tab:has(.bottom-new) {
+    color: var(--text);
+  }
 }

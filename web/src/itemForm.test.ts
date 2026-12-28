@@ -68,10 +68,8 @@ describe('validate', () => {
     expect(errors({ preset: 'day_range', estimate: '1h', startTime: '16:00', endTime: '16:00' }).times).toBe(
       'The start and end times are the same.',
     )
-    expect(errors({ preset: 'days', weekdays: [0], estimate: 'soon' }).estimate).toBe('Use a length like 45m or 1h 30m.')
-    expect(errors({ preset: 'days', weekdays: [0], estimate: '1h', longestSession: 'x' }).longestSession).toBe(
-      'Use a length like 45m or 1h 30m.',
-    )
+    expect(errors({ preset: 'days', weekdays: [0], estimate: '' }).estimate).toBe('Pick a length longer than 0 min.')
+    expect(errors({ preset: 'days', weekdays: [0], estimate: '1h', longestSession: '' }).longestSession).toBeUndefined()
     expect(errors({ preset: 'before_deadline', dueDate: '2026-11-15', dueTime: '11:00', estimate: '1h' }).due).toBe(
       'That deadline has already passed.',
     )
@@ -239,7 +237,7 @@ describe('every one of these days', () => {
   })
 
   it('needs a length for each day', () => {
-    expect(validate(piano({ eachDay: '' }), SUNDAY_BEFORE, LA).eachDay).toBe('Use a length like 30m or 1h.')
+    expect(validate(piano({ eachDay: '' }), SUNDAY_BEFORE, LA).eachDay).toBe('Pick a length longer than 0 min.')
     expect(validate(piano(), SUNDAY_BEFORE, LA, { weekStart: WEEK, frames, slotMin: 15 })).toEqual({})
   })
 
@@ -308,7 +306,7 @@ describe('outsideWorkHours', () => {
 
 describe('firstError', () => {
   it('is the earliest field in form order', () => {
-    expect(firstError({ estimate: 'Use a length like 45m or 1h 30m.', title: 'Give the item a title.' })).toBe('title')
+    expect(firstError({ estimate: 'Pick a length longer than 0 min.', title: 'Give the item a title.' })).toBe('title')
     expect(firstError({ eachDay: 'x', weekdays: 'y', times: 'z' })).toBe('weekdays')
   })
 

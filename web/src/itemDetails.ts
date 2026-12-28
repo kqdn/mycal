@@ -24,20 +24,28 @@ export function whenLine(block: Pick<Block, 'start' | 'end'>, timezone: string):
   return `${dayName(start.date)}, ${range12(start.minutes, end.minutes)}${nextDay ? ' (ends the next day)' : ''}`
 }
 
+/** "2 of 3" for a session of an item with more than one, or '' (a missed block has no number). */
+export function sessionNumber(block: Pick<Block, 'session' | 'sessions'>): string {
+  return block.sessions > 1 && block.session > 0 ? `${block.session} of ${block.sessions}` : ''
+}
+
 /**
  * "Placed by the solver · Session 2 of 4 · 2h in all". The session part shows
  * when there is more than one session. "2h of 4h placed" replaces "2h in all"
  * when work is still waiting, and shows even for a single session, since it
- * says the item isn't all planned. "Already started" when the block began
- * before `now` (a UTC ISO time).
+ * says the item isn't all planned. "Already started" when a planned block began
+ * before `now` (a UTC ISO time). A session checked off early (Part B) reads
+ * "Done early" in place of who placed it: it sits where the work likely happened.
  */
 export function kindLine(block: Block, now: string): string {
-  const parts = [block.fixed ? 'Fixed' : block.locked ? 'Placed by you' : 'Placed by the solver']
+  const placedBy = block.fixed ? 'Fixed' : block.locked ? 'Placed by you' : 'Placed by the solver'
+  const parts = [block.early ? 'Done early' : placedBy]
   const waiting = block.estimate_min !== null && block.placed_min < block.estimate_min
-  if (block.sessions > 1) parts.push(`Session ${block.session} of ${block.sessions}`)
+  const numbered = sessionNumber(block)
+  if (numbered) parts.push(`Session ${numbered}`)
   if (waiting) parts.push(`${estimateLabel(block.placed_min)} of ${estimateLabel(block.estimate_min!)} placed`)
   else if (block.sessions > 1) parts.push(`${estimateLabel(block.placed_min)} in all`)
-  if (Date.parse(block.start) <= Date.parse(now)) parts.push('Already started')
+  if (block.status === 'planned' && Date.parse(block.start) <= Date.parse(now)) parts.push('Already started')
   return parts.join(' · ')
 }
 
@@ -51,6 +59,20 @@ export function dueLine(block: Pick<Block, 'due'>, timezone: string): string {
 /** What "This" deletes for an occurrence: "This skips only Fri, Nov 27", or "this date" when its date is unknown. */
 export function skipLine(occurrenceDate: DateString | null | undefined): string {
   return `This skips only ${occurrenceDate ? dayName(occurrenceDate) : 'this date'}`
+}
+
+/** What "This session" does, ahead of the other choices in the delete confirm. */
+export const SESSION_LINE = 'This session deletes only this one and takes its time off the item.'
+
+/**
+ * The delete confirm's choice for the whole occurrence of a series, when "This session" is offered too:
+ * "This week" for an "N times a week" series (one occurrence a week), else "This date".
+ */
+export function occurrenceChoice(perWeek: boolean, occurrenceDate: DateString | null | undefined): { label: string; line: string } {
+  if (perWeek) {
+    return { label: 'This week', line: `This week skips the week of ${occurrenceDate ? dayName(occurrenceDate) : 'this date'}` }
+  }
+  return { label: 'This date', line: `This date skips only ${occurrenceDate ? dayName(occurrenceDate) : 'this date'}` }
 }
 
 /** The kind line for an Unscheduled row: its reason, or why it has no times, then its estimate. */

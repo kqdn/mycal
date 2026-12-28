@@ -61,6 +61,11 @@
 
 /* Base */
 
+/* No grey box over whatever a finger taps (iOS Safari); a press dims it instead (index.css). */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   margin: 0;
   background: var(--bg);

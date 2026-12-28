@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { addRule, deleteRule, listTargets, updateRule, WeekError, type Week } from './api'
+import { pickerProps } from './fieldProps'
 import { Check, FieldError, WeekdayPicker } from './fields'
+import { ClockPicker, DurationPicker } from './TimePicker'
+import { FALLBACK_STEP_MIN } from './timeParts'
 import { plannedHint } from './itemForm'
 import {
   emptyRange,
@@ -219,17 +222,14 @@ export function RuleDialog({ week, slotMin, editing, draft, onClose, onSaved, on
                   <label htmlFor="rule-limit" className="field-label">
                     At most
                   </label>
-                  <input
+                  <DurationPicker
                     id="rule-limit"
-                    data-field="limit"
-                    aria-invalid={shown('limit') ? true : undefined}
-                    aria-describedby={shown('limit') ? 'limit-error' : undefined}
-                    className={shown('limit') ? 'text-input invalid' : 'text-input'}
-                    placeholder="2h"
+                    {...pickerProps('limit', shown)}
+                    step={slotMin ?? FALLBACK_STEP_MIN}
+                    maxHours={24}
                     value={form.limit}
-                    onChange={(e) => update({ limit: e.target.value })}
+                    onChange={(limit) => update({ limit })}
                     onBlur={() => touch('limit')}
-                    autoComplete="off"
                   />
                   <FieldError field="limit" message={shown('limit')} />
                   {limitHint && <p className="hint">{limitHint}</p>}
@@ -283,6 +283,7 @@ export function RuleDialog({ week, slotMin, editing, draft, onClose, onSaved, on
                         index={i}
                         range={range}
                         removable={form.ranges.length > 1}
+                        step={slotMin ?? FALLBACK_STEP_MIN}
                         shown={shown}
                         touch={touch}
                         onChange={(changes) => updateRange(i, changes)}
@@ -398,6 +399,7 @@ interface RangeProps {
   index: number
   range: RangeForm
   removable: boolean
+  step: number // the time pickers' minutes step: the slot size
   shown: (field: string) => string | undefined
   touch: (field: string) => void
   onChange: (changes: Partial<RangeForm>) => void
@@ -405,7 +407,7 @@ interface RangeProps {
 }
 
 /** One range of a time preference: days, then a start and an end time. */
-function RangeCard({ index, range, removable, shown, touch, onChange, onRemove }: RangeProps) {
+function RangeCard({ index, range, removable, step, shown, touch, onChange, onRemove }: RangeProps) {
   const days = `range-${index}-days`
   const times = `range-${index}-times`
   const label = `range-${index}-label`
@@ -433,26 +435,24 @@ function RangeCard({ index, range, removable, shown, touch, onChange, onRemove }
       />
       <FieldError field={days} message={shown(days)} />
       <div className="time-pair">
-        <input
-          type="time"
-          aria-label={`Range ${index + 1} start time`}
-          data-field={times}
-          aria-invalid={shown(times) ? true : undefined}
-          aria-describedby={shown(times) ? `${times}-error` : undefined}
-          className={shown(times) ? 'time-input invalid' : 'time-input'}
+        <ClockPicker
+          label={`Range ${index + 1} start time`}
+          field={times}
+          invalid={shown(times) !== undefined}
+          describedBy={shown(times) ? `${times}-error` : undefined}
+          step={step}
           value={range.startTime}
-          onChange={(e) => onChange({ startTime: e.target.value })}
+          onChange={(startTime) => onChange({ startTime })}
           onBlur={() => touch(times)}
         />
         <span className="time-to">to</span>
-        <input
-          type="time"
-          aria-label={`Range ${index + 1} end time`}
-          aria-invalid={shown(times) ? true : undefined}
-          aria-describedby={shown(times) ? `${times}-error` : undefined}
-          className={shown(times) ? 'time-input invalid' : 'time-input'}
+        <ClockPicker
+          label={`Range ${index + 1} end time`}
+          invalid={shown(times) !== undefined}
+          describedBy={shown(times) ? `${times}-error` : undefined}
+          step={step}
           value={range.endTime}
-          onChange={(e) => onChange({ endTime: e.target.value })}
+          onChange={(endTime) => onChange({ endTime })}
           onBlur={() => touch(times)}
         />
       </div>

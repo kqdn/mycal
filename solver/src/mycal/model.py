@@ -80,8 +80,15 @@ class Item:
     day" a hard constraint; when off, spreading out is only a soft penalty.
     `keep_length` means a session is never shortened when not everything
     fits: it is placed whole or left out.
+    `min_chunk_min` makes the item splittable: the solver picks how many
+    sessions its work gets and how long each is, between `min_chunk_min` and
+    `max_chunk_min` (both required then). Without it, `max_chunk_min` splits
+    the work into the fewest near-equal sessions no longer than it.
     `series_id` and `occurrence_date` are set together, only on occurrences of
     a Series.
+    `completed_at` (UTC) marks it done as a whole, whatever its sessions say:
+    a subtask checked off on the Projects page, or whose last session was
+    done. Its estimate stays as typed; the planner gives it no work left.
     """
 
     title: str
@@ -100,12 +107,25 @@ class Item:
     catch_up_of: UUID | None = None
     series_id: UUID | None = None
     occurrence_date: date | None = None
+    min_chunk_min: int | None = None
+    completed_at: datetime | None = None
     id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
         _require_utc(self.deadline, "Item.deadline")
+        _require_utc(self.completed_at, "Item.completed_at")
         if (self.series_id is None) != (self.occurrence_date is None):
             raise ValueError("Item.series_id and Item.occurrence_date must be set together")
+        if self.min_chunk_min is not None:
+            if self.min_chunk_min <= 0:
+                raise ValueError("Item.min_chunk_min must be positive")
+            if self.max_chunk_min is None or self.min_chunk_min > self.max_chunk_min:
+                raise ValueError("Item.min_chunk_min needs a max_chunk_min at least as long")
+
+    @property
+    def splittable(self) -> bool:
+        """Whether the solver picks the number and lengths of its sessions (see min_chunk_min)."""
+        return self.min_chunk_min is not None
 
 
 MISSABLE = (BlockStatus.PARTIAL, BlockStatus.MISSED, BlockStatus.UNANSWERED)
@@ -119,6 +139,12 @@ class Block:
     (all of a missed or unanswered block, the rest of a partial one). None
     means none ran yet: an Ask still waiting for an answer. It is never ASK,
     and only blocks with a missed part have one.
+
+    `logged` marks time logged on the item outside any session ("Log time"):
+    always a done block, kept as history and counted as work done, but not a
+    session on the calendar. `early` marks a session checked off before its
+    planned start (moved back to when it was likely done): unchecking it
+    deletes it, where one done at its own time goes back to waiting.
     """
 
     item_id: UUID
@@ -129,6 +155,8 @@ class Block:
     completed_at: datetime | None = None
     actual_min: int | None = None
     missed_action: OnMiss | None = None
+    logged: bool = False
+    early: bool = False
     id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
@@ -141,6 +169,8 @@ class Block:
             raise ValueError("Block.missed_action is the policy that ran, never ASK")
         if self.missed_action is not None and self.status not in MISSABLE:
             raise ValueError(f"A {self.status.value} block has no missed part, so no missed_action")
+        if (self.logged or self.early) and self.status is not BlockStatus.DONE:
+            raise ValueError("A logged or early block is time already done, so its status is done")
 
 
 @dataclass(slots=True)

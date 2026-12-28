@@ -248,6 +248,9 @@ export function formAt(
   }
 }
 
+/** A length left at 0 h 0 min (lengths are picked, so that's the only way one can be missing). */
+export const PICK_LENGTH = 'Pick a length longer than 0 min.'
+
 /** Minutes from "45m", "2h", "1h 30m", "1h30m" or a plain number of minutes; null if it isn't a length. */
 export function parseDuration(text: string): number | null {
   const s = text.trim().toLowerCase()
@@ -339,13 +342,13 @@ export function validate(
   }
 
   if (showsEstimate(form) && parseDuration(form.estimate) === null) {
-    errors.estimate = 'Use a length like 45m or 1h 30m.'
+    errors.estimate = PICK_LENGTH
   }
   if (showsEstimate(form) && form.longestSession.trim() && parseDuration(form.longestSession) === null) {
-    errors.longestSession = 'Use a length like 45m or 1h 30m.'
+    errors.longestSession = PICK_LENGTH
   }
   if (showsEachDay(form) && parseDuration(form.eachDay) === null) {
-    errors.eachDay = 'Use a length like 30m or 1h.'
+    errors.eachDay = PICK_LENGTH
   }
   return errors
 }

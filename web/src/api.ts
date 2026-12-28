@@ -1,6 +1,7 @@
 // Types matching GET /api/weeks/{week_start} in solver/src/mycal/api.py.
-// All times are UTC ISO strings.
+// All times are UTC ISO strings. Every request goes through apiFetch (auth.ts), which adds the sign-in token.
 
+import { apiFetch } from './auth'
 import type { FrameOut, FrameRequest } from './frameForm'
 import type { ItemRequest, OnMiss, Preset } from './itemForm'
 import type { SeriesRequest } from './repeatForm'
@@ -15,7 +16,8 @@ export interface Block {
   end: string
   fixed: boolean // an exact event, not work the solver placed
   locked: boolean // moved by hand: the planner keeps it where it is (Milestone 9)
-  // The item's sessions in every week, in start order: "Session 2 of 4".
+  // The item's sessions in every week, in start order: "Session 2 of 4". Only blocks holding its work
+  // count; a missed block is session 0 and shows no number.
   session: number
   sessions: number
   placed_min: number // the item's minutes placed so far, in every week
@@ -35,6 +37,20 @@ export interface Block {
   on_miss: OnMiss // what a No does (an exact item's Reschedule comes as Skip)
   kept: number // the item's sessions that started, in every week: deleting it keeps them when it has history
   deleted: boolean // a kept session of a deleted item, shown as a record only
+  // "This session" can delete it alone (flexible work with other sessions); canDeleteSession also checks it has no answer yet
+  deletes_alone: boolean
+  // Completion (Part B): checked off before its planned start, its item marked done as a whole, and
+  // whether it can be checked off now though it hasn't started (any session ahead of a subtask).
+  early?: boolean
+  item_done?: boolean
+  finishable?: boolean
+}
+
+/** Time a check-off freed (Part B): "Freed 1h Sat 2pm. Pull something earlier?" Nothing re-plans on its own. */
+export interface Freed {
+  spans: { start: string; end: string }[] // from now on, merged, in order
+  minutes: number
+  pull: { id: string; title: string; estimate_min: number | null } | null // the project's next subtask to offer
 }
 
 export type BlockStatus = 'planned' | 'done' | 'partial' | 'missed' | 'unanswered'
@@ -52,6 +68,7 @@ export interface CheckIn {
   done_min: number | null
   on_miss: OnMiss
   choices: MissedAction[]
+  subtask?: boolean // a project's subtask: the check-in offers "Finished the whole subtask" (Part B)
 }
 
 /** POST /api/blocks/{id}/check-in */
@@ -62,6 +79,7 @@ export interface CheckInRequest {
   accept_shortfall?: boolean
   catch_up?: ItemRequest // the catch-up item as changed in the item dialog
   propose?: boolean // hold it as a proposal to accept or discard (Milestone 8)
+  finish?: boolean // "Finished the whole subtask": with Yes, the subtask is done and its sessions ahead go
 }
 
 /**
@@ -107,6 +125,7 @@ export interface LeftOver {
 /** The waiting proposal's version of the week (Milestone 8). */
 export interface Proposal {
   summary: string // "Add Essay"
+  version: number // sent back with Accept; it moves on when unanswered check-ins are carried into the proposal
   blocks: Block[]
   unscheduled: Week['unscheduled']
   left_over: LeftOver[]
@@ -136,6 +155,9 @@ export interface Week {
   shortfalls: Shortfall[] // not yet accepted
   proposal?: Proposal | null // set while a proposed change waits for Accept or Discard
   notice?: string | null // said once, like "the proposed change was dropped"
+  // Right after a check-off (Part B): the time it freed, and the Undo toast's text ("Marked Write tests done").
+  freed?: Freed | null
+  undo?: string | null
 }
 
 /** GET /api/series/{id}: a stored series in the dialog's terms. Times are "HH:MM:SS". */
@@ -187,12 +209,12 @@ export interface ItemFormOut {
   on_miss: OnMiss
 }
 
-/** Why a request failed: not found (404), a question to confirm (409, like "fewer sessions"),
- * or anything else the API refused or could not do. */
+/** Why a request failed: not found (404), a question to confirm (409, like "fewer sessions"), the new plan
+ * moved on since it was shown (409 with code "proposal_updated"), or anything else the API refused or could not do. */
 export class WeekError extends Error {
-  readonly kind: 'missing' | 'confirm' | 'invalid'
+  readonly kind: 'missing' | 'confirm' | 'updated' | 'invalid'
 
-  constructor(kind: 'missing' | 'confirm' | 'invalid', message: string) {
+  constructor(kind: 'missing' | 'confirm' | 'updated' | 'invalid', message: string) {
     super(message)
     this.kind = kind
   }
@@ -235,7 +257,7 @@ export function clearWeekCache(): void {
 }
 
 export async function fetchWeek(weekStart: DateString): Promise<Week> {
-  const response = await fetch(`/api/weeks/${weekStart}`)
+  const response = await apiFetch(`/api/weeks/${weekStart}`)
   if (response.ok) return response.json()
   throw await failure(response)
 }
@@ -244,7 +266,14 @@ export async function fetchWeek(weekStart: DateString): Promise<Week> {
 async function failure(response: Response): Promise<WeekError> {
   const body = await response.json().catch(() => null)
   const detail = typeof body?.detail === 'string' ? body.detail : response.statusText
-  const kind = response.status === 404 ? 'missing' : response.status === 409 ? 'confirm' : 'invalid'
+  const kind =
+    response.status === 404
+      ? 'missing'
+      : response.status === 409
+        ? body?.code === 'proposal_updated'
+          ? 'updated'
+          : 'confirm'
+        : 'invalid'
   return new WeekError(kind, detail || `HTTP ${response.status}`)
 }
 
@@ -254,7 +283,7 @@ async function failure(response: Response): Promise<WeekError> {
  * the returned week. Throws WeekError with the server's message on a 422.
  */
 export async function addItem(request: ItemRequest): Promise<Week> {
-  const response = await fetch('/api/items', {
+  const response = await apiFetch('/api/items', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, propose: true }),
@@ -279,7 +308,7 @@ function rememberOnly(week: Week): void {
  */
 /** An item as the edit dialog shows it. A 404 (already gone) throws WeekError with kind 'missing'. */
 export async function getItem(itemId: string): Promise<ItemFormOut> {
-  const response = await fetch(`/api/items/${itemId}`)
+  const response = await apiFetch(`/api/items/${itemId}`)
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -290,7 +319,7 @@ export async function getItem(itemId: string): Promise<ItemFormOut> {
  * WeekError with the server's message on a 422, and kind 'missing' on a 404.
  */
 export async function updateItem(itemId: string, request: ItemRequest, week: DateString): Promise<Week> {
-  const response = await fetch(`/api/items/${itemId}?week=${week}`, {
+  const response = await apiFetch(`/api/items/${itemId}?week=${week}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, propose: true }),
@@ -302,7 +331,7 @@ export async function updateItem(itemId: string, request: ItemRequest, week: Dat
 }
 
 export async function deleteItem(itemId: string, week: DateString): Promise<Week> {
-  const response = await fetch(`/api/items/${itemId}?week=${week}&propose=true`, { method: 'DELETE' })
+  const response = await apiFetch(`/api/items/${itemId}?week=${week}&propose=true`, { method: 'DELETE' })
   if (!response.ok) throw await failure(response)
   const returned: Week = await response.json()
   rememberOnly(returned)
@@ -314,7 +343,7 @@ export async function deleteItem(itemId: string, week: DateString): Promise<Week
 
 /** GET /api/frames: every work frame, by first weekday then start time. */
 export async function listFrames(): Promise<FrameOut[]> {
-  const response = await fetch('/api/frames')
+  const response = await apiFetch('/api/frames')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -338,14 +367,14 @@ export async function deleteFrame(frameId: string, week: DateString): Promise<We
 
 /** GET /api/rules: every rule in the dialog's terms. */
 export async function listRules(): Promise<RuleOut[]> {
-  const response = await fetch('/api/rules')
+  const response = await apiFetch('/api/rules')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
 
 /** GET /api/rules/targets: the items and series a rule can name. */
 export async function listTargets(): Promise<TargetOut[]> {
-  const response = await fetch('/api/rules/targets')
+  const response = await apiFetch('/api/rules/targets')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -386,13 +415,18 @@ export async function extendBlock(blockId: string, week: DateString): Promise<We
   return sendForWeek(`/api/blocks/${blockId}/extend?week=${week}`, 'POST', { propose: true })
 }
 
+/** DELETE /api/blocks/{id}: "This session", one session off its item, with its time. */
+export async function deleteBlock(blockId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/blocks/${blockId}?week=${week}&propose=true`, 'DELETE')
+}
+
 /** POST /api/blocks/{id}/unlock: hand a locked session back to the planner. */
 export async function unlockBlock(blockId: string, week: DateString): Promise<Week> {
   return sendForWeek(`/api/blocks/${blockId}/unlock?week=${week}`, 'POST', { propose: true })
 }
 
 async function sendForWeek(url: string, method: 'POST' | 'PUT' | 'DELETE', body?: unknown): Promise<Week> {
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -400,7 +434,28 @@ async function sendForWeek(url: string, method: 'POST' | 'PUT' | 'DELETE', body?
   if (!response.ok) throw await failure(response)
   const returned: Week = await response.json()
   rememberOnly(returned)
+  if (returned.undo || returned.freed) {
+    const done: CheckOff = { undo: returned.undo ?? null, freed: returned.freed ?? null, timezone: returned.timezone }
+    for (const listener of checkOffListeners) listener(done)
+  }
   return returned
+}
+
+/** A check-off that just saved (Part B), for the Undo toast and the freed-time question, whichever page made it. */
+export interface CheckOff {
+  undo: string | null
+  freed: Freed | null
+  timezone: string
+}
+
+const checkOffListeners = new Set<(checkOff: CheckOff) => void>()
+
+/** Hear about every check-off a request saves. Returns the unsubscribe. */
+export function onCheckOff(listener: (checkOff: CheckOff) => void): () => void {
+  checkOffListeners.add(listener)
+  return () => {
+    checkOffListeners.delete(listener)
+  }
 }
 
 // Series (repeating items). Adding or changing one re-plans every week from
@@ -418,7 +473,7 @@ export async function repeatItem(itemId: string, request: SeriesRequest, week: D
 
 /** A series as the edit dialog shows it. A 404 (already gone) throws WeekError with kind 'missing'. */
 export async function getSeries(seriesId: string): Promise<SeriesFormOut> {
-  const response = await fetch(`/api/series/${seriesId}`)
+  const response = await apiFetch(`/api/series/${seriesId}`)
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -445,7 +500,7 @@ export async function deleteSeries(seriesId: string, week: DateString): Promise<
 
 /** GET /api/check-ins: blocks waiting for an answer, earliest first. Also turns old ones into unanswered. */
 export async function listCheckIns(): Promise<CheckIn[]> {
-  const response = await fetch('/api/check-ins')
+  const response = await apiFetch('/api/check-ins')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
@@ -457,7 +512,7 @@ export async function answerCheckIn(blockId: string, request: CheckInRequest, we
 
 /** What an answer would do, without saving it. Throws WeekError with the server's sentence on a 422. */
 export async function previewCheckIn(blockId: string, request: CheckInRequest): Promise<CheckInPreview> {
-  const response = await fetch(`/api/blocks/${blockId}/check-in/preview`, {
+  const response = await apiFetch(`/api/blocks/${blockId}/check-in/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -466,9 +521,42 @@ export async function previewCheckIn(blockId: string, request: CheckInRequest): 
   return response.json()
 }
 
+// Completion (Part B). A check-off saves at once with no re-plan, and comes back with `undo` and `freed`.
+
+/** POST /api/blocks/{id}/uncheck: take back a session's Yes. Work that needs a place comes back as a new plan. */
+export async function uncheckBlock(blockId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/blocks/${blockId}/uncheck?week=${week}`, 'POST')
+}
+
+/** POST /api/items/{id}/complete: the Projects checkbox, a subtask done as a whole; its sessions ahead go. */
+export async function completeSubtask(itemId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/items/${itemId}/complete?week=${week}`, 'POST')
+}
+
+/** DELETE /api/items/{id}/complete: uncheck a subtask; its work left comes back as a new plan. */
+export async function uncompleteSubtask(itemId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/items/${itemId}/complete?week=${week}`, 'DELETE')
+}
+
+/** POST /api/items/{id}/log: time worked outside its sessions; the sessions ahead shrink to match. */
+export async function logTime(itemId: string, minutes: number, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/items/${itemId}/log?week=${week}`, 'POST', { minutes })
+}
+
+/** POST /api/freed/pull: move the item's next session after the freed time into it (a new plan if others move). */
+export async function pullIn(span: { start: string; end: string }, itemId: string, week: DateString): Promise<Week> {
+  return sendForWeek(`/api/freed/pull?week=${week}`, 'POST', { ...span, item_id: itemId, propose: true })
+}
+
+/** POST /api/undo: put back what the last check-off changed. A 409 says it's too late or changed since. */
+export async function undoLast(week: DateString): Promise<Week> {
+  return sendForWeek(`/api/undo?week=${week}`, 'POST')
+}
+
 /** Save the waiting proposal. A 404 means none waits any more (say, a check-in dropped it). */
-export async function acceptProposal(week: DateString): Promise<Week> {
-  return sendForWeek(`/api/proposal/accept?week=${week}`, 'POST')
+/** Accept the new plan as shown (`version`). WeekError 'updated' if it moved on since: show it again first. */
+export async function acceptProposal(week: DateString, version: number): Promise<Week> {
+  return sendForWeek(`/api/proposal/accept?week=${week}&version=${version}`, 'POST')
 }
 
 /** Drop the waiting proposal, changing nothing. */
@@ -492,10 +580,22 @@ export interface SubtaskOut {
   done: boolean
   deadline: string // UTC ISO
   own_deadline: boolean // due before the project is
+  deadline_date: DateString // its deadline, local, for the dialog's Due field (shown only when own_deadline)
+  deadline_time: string // "HH:MM:SS"
+  max_chunk_min: number | null // its longest session
+  min_chunk_min: number | null // its shortest session; set means split into sessions the planner picks
   next_start: string | null // its next session that hasn't ended
   next_end: string | null
   locked: boolean // that session was placed by hand
   left_over: string | null // "1h won't fit before Fri 5pm"
+  check_in_start: string | null // its earliest ended session still waiting for a check-in
+  // The session a click on its row opens the check-in for (that one, else its latest unanswered one, to
+  // answer late), and that session's local Monday; null when there's nothing to answer.
+  check_in_block_id: string | null
+  check_in_week: DateString | null
+  completed_at?: string | null // marked done as a whole (Part B), for "Done Thu, Dec 10"
+  logged_min?: number // time from Log time, part of done_min
+  skipped_min?: number // missed time answered with Skip, never placed again (0 once done)
 }
 
 /** GET /api/projects: a project with its subtasks in order and its progress. */
@@ -513,11 +613,18 @@ export interface ProjectOut {
   at_risk: boolean
 }
 
-/** A subtask in a project request: an existing one by id, or a new one. */
+/**
+ * A subtask in a project request: an existing one by id, or a new one. Without a deadline a new one is due
+ * with the project and an existing one keeps its own; the dialog always sends one for existing rows.
+ */
 export interface SubtaskRequest {
   id?: string
   title: string
   estimate_min: number | null
+  max_chunk_min?: number | null
+  min_chunk_min?: number | null
+  deadline_date?: DateString
+  deadline_time?: string
 }
 
 /** POST /api/projects and PUT /api/projects/{id}: the whole project, its subtasks in order. */
@@ -530,7 +637,7 @@ export interface ProjectRequest {
 }
 
 export async function listProjects(): Promise<ProjectOut[]> {
-  const response = await fetch('/api/projects')
+  const response = await apiFetch('/api/projects')
   if (!response.ok) throw await failure(response)
   return response.json()
 }
