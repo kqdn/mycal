@@ -394,7 +394,7 @@ def test_slot_size_is_a_setting() -> None:
 
 
 def test_item_without_estimate_fills_its_window() -> None:
-    lecture = task("CS 70 lecture", None, [window(17, 11, 12.5)])
+    lecture = task("Algorithms lecture", None, [window(17, 11, 12.5)])
     [block] = run([lecture]).blocks
     assert (block.start, block.end) == (at(17, 11), at(17, 12, 30))
 

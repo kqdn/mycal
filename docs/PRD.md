@@ -36,7 +36,7 @@ Everything is an **Item** (the what); every appearance on the calendar is a **Bl
 
 | Concept | What it is | Example |
 | --- | --- | --- |
-| Item | The thing itself: title, flags, optional estimate, deadline, subtasks | CS 70 lecture, Gym, Write code |
+| Item | The thing itself: title, flags, optional estimate, deadline, subtasks | Algorithms lecture, Gym, Write code |
 | Block | One calendar slot for an item; an item has zero, one or many | Write code, Tue 2 to 4pm |
 | Work frame | A window where flexible blocks are allowed to live, unless the item gives its own time range | Weekdays 9am to 6pm |
 | Project | An item with subtask items and a deadline; shown as a deadline reminder | Project 3 due Friday |
@@ -78,7 +78,7 @@ Everything is an **Item** (the what); every appearance on the calendar is a **Bl
 
 | Item | Blocks | Why |
 | --- | --- | --- |
-| CS 70 lecture | One fixed block each week | Pinned, never moves |
+| Algorithms lecture | One fixed block each week | Pinned, never moves |
 | Gym, 1h | One flexible block | Solver places it |
 | Write code, 4h | Two 2h blocks, usually on different days | Split across the week (max chunk size); spreading is a soft penalty, not a rule |
 | Email advisor | Zero, for now | Sits in the task list until scheduled |
@@ -88,7 +88,7 @@ Everything is an **Item** (the what); every appearance on the calendar is a **Bl
 | Policy | What happens | Example |
 | --- | --- | --- |
 | Reschedule | The block goes back into the pool and the solver re-places it | Write code, study session |
-| Catch-up | A new flexible item is created to make up for it | Missed lecture becomes "Watch CS 70 lecture recording" |
+| Catch-up | A new flexible item is created to make up for it | Missed lecture becomes "Watch Algorithms lecture recording" |
 | Skip | Nothing is rescheduled, just logged | Optional gym day |
 | Ask me | The app asks what to do | Anything uncertain |
 
@@ -301,7 +301,7 @@ Built after Milestone 1 (model and expansion in the solver package; the solver i
 
 | Pattern | How it is modeled | Example |
 | --- | --- | --- |
-| Fixed weekly event | Weekly rule, Exact time preset | CS 70 lecture, Tue and Thu 11am |
+| Fixed weekly event | Weekly rule, Exact time preset | Algorithms lecture, Tue and Thu 11am |
 | N times a week | One weekly occurrence (weekly rule on Monday) with an "any of these days" preset, estimate = N sessions, max_chunk_min = one session, and one_block_per_day set so sessions land on different days | Gym 3x a week: estimate 3h, max chunk 1h, one block per day |
 | Every day | An "every one of these days" item: one session of session_min on each chosen day | Piano 30 min, Mon to Fri |
 
@@ -500,7 +500,7 @@ Between 7 and 8: click an empty slot in the week grid to open the New item dialo
 | Nov 15, 2026 | New item dialog: Add is enabled except while saving, replacing "Add is simply disabled" from the Nov 14 dialog entry. Pressing Add with errors sends nothing, shows every error at its field, and scrolls to and focuses the first one, since an error shown only in the top banner was far from its field on a tall form. The banner is kept for errors that aren't about one field, like "doesn't fit", and scrolls into view when it appears |
 | Nov 15, 2026 | The week response includes slot_min, so the New item dialog can show the length the planner will use ("Planned as 30m") without hardcoding the slot size |
 | Nov 15, 2026 | Lengths off the slot grid are allowed. Estimate, longest session and an every-day session are stored as typed, and the planner rounds them in effective_item: estimate up, longest session down (never below one slot), every-day session up. So 20m is planned as 30m, and a 20m longest session as 15m. Before, an off-grid every-day session was refused (API, week files and the planner), while estimates and longest sessions were rounded silently inside the solver. The week response reads items through effective_item, so its estimates are the planned lengths and the progress bar agrees with the blocks. The New item dialog shows "Planned as 30m" under a length that will be rounded, and never blocks Add. Slots stay 15 minutes, so a 10m length is planned as 15m (see the 5-minute follow-up) |
-| Nov 15, 2026 | Fixed events keep their real times. An item with no estimate (an Exact item) is no longer a chunk on the slot grid but a pinned block at its window's real times, returned unchanged by solve(). Before, its window edges were rounded inward like flexible work: a 9:10 to 10:00 class was stored as 9:15 to 10:00, flexible work could overlap its first 5 minutes, a 9:10 to 9:20 event rounded to nothing and made the week unplannable, and two events that really overlapped could both be planned. Now, for flexible work, a fixed event blocks every slot it touches, rounded outward, as kept blocks already did; daily limits count its real minutes; and fixed events clash with each other or with kept blocks only on real times. Flexible work stays on the 15-minute grid. Berkeley classes start at :10 |
+| Nov 15, 2026 | Fixed events keep their real times. An item with no estimate (an Exact item) is no longer a chunk on the slot grid but a pinned block at its window's real times, returned unchanged by solve(). Before, its window edges were rounded inward like flexible work: a 9:10 to 10:00 class was stored as 9:15 to 10:00, flexible work could overlap its first 5 minutes, a 9:10 to 9:20 event rounded to nothing and made the week unplannable, and two events that really overlapped could both be planned. Now, for flexible work, a fixed event blocks every slot it touches, rounded outward, as kept blocks already did; daily limits count its real minutes; and fixed events clash with each other or with kept blocks only on real times. Flexible work stays on the 15-minute grid. Some classes start at :10 |
 | Nov 15, 2026 | A time range overrides the work frames. On "Time range on a day", "Any of these days" and "Every one of these days", a range given with the item replaces the work frames instead of being cut to them, so a range outside work hours (piano 6 to 8pm) is placed there. Work frames are not a solver constraint: they only feed windows for presets without a range, plus the balance and earlier-in-the-day scores. Item windows stay hard. The New item dialog says so with an "Outside your work hours" hint that never blocks adding. This settles the contradiction between the Work frame definition (flexible blocks live in work frames) and the preset tables (the range is used instead of the frames), found when ranged items landed after 6pm |
 | Nov 15, 2026 | "Every one of these days" items: the same length on every chosen day of one week (different lengths per day are separate items). Stored as an "any of these days" item with every_day and session_min in preset_params, and weekdays as picked. The solver never sees the flag. The planner (a caller) works out the item's work as of now with effective_item: what its kept sessions cover (done, partial, locked, or already started) plus one session_min for each open day, meaning a chosen day with no kept session and room for a whole session after now. It also sets max_chunk_min to session_min and one_block_per_day. So k open days give exactly k sessions of session_min, and "at most one per item per day" puts one on each. Windows are cut at local midnight so an overnight frame can't push a session onto the next, unchosen day. Everything that reads an item's remaining work (planning, waiting on broken weeks, the refused-add check, the week response's estimates) goes through effective_item, never estimate_min, because a stored estimate is out of date once a day passes. Leftover time never carries into another day or week: once a day passes it simply has no work. Adding is refused if no chosen day is open. Rule for Milestone 6: a session of an every_day item belongs to its day. Done, partial or missed, it never adds work to another day or week (on_miss acts as skip, a partial leaves no remainder, no catch-ups), and every read of remaining work keeps going through effective_item |
 | Nov 14, 2026 | Item details popover built to web/DESIGN.md: blocks and Unscheduled rows open it, and "Delete item" deletes the whole item after an inline confirm. A delete runs in the page, not the popover, so closing the popover (Escape, a click outside) never stops it; when it finishes, the shown week updates only if it is still the one being viewed, and other weeks reload when viewed. A failure goes in the popover if it's still open, else in a page banner with a close button. One addition to the spec: "2h of 4h placed" also shows for a single session when work is waiting, since it says the item isn't all planned. Milestone 3 (storage and adding items) is complete with this |

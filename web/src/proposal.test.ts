@@ -129,11 +129,11 @@ function at(day: number, hour: number): string {
 function prototypeWeek(): { current: Block[]; preview: Block[] } {
   const rows: [string, string, number, number, number, [number, number, number]?][] = [
     ['gymMon', 'Gym', 16, 17, 18, [16, 18, 19]],
-    ['cs70Tue', 'CS 70 lecture', 17, 11, 12.5],
+    ['lectureTue', 'Algorithms lecture', 17, 11, 12.5],
     ['labMeet', 'Lab meeting', 18, 14, 15],
     ['gymWed', 'Gym', 18, 17, 18],
     ['notes', 'Read lecture notes', 19, 9, 10],
-    ['lecture', 'CS 70 lecture', 19, 11, 12.5],
+    ['lecture', 'Algorithms lecture', 19, 11, 12.5],
     ['p13', 'Problems 1 to 3', 19, 14, 16],
     ['gymThu', 'Gym', 19, 18, 19, [19, 16.5, 17.5]],
     ['labRead', 'Lab reading', 19, 16.5, 17.25, [20, 16, 16.75]],
